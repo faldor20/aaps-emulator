@@ -1,0 +1,78 @@
+import { computeAutoIsfOverlay as computeKotlinAutoIsfOverlay } from "@aaps/calc-engine";
+import type { AutoIsfOverlayInput, AutoIsfOverlayResult } from "@aaps/calc-engine";
+
+import type { DetermineBasalData } from "../types";
+
+export function computeAutoIsfOverlay(data: DetermineBasalData): AutoIsfOverlayResult {
+  const input: AutoIsfOverlayInput = {
+    profile: {
+      min_bg: data.profile.min_bg,
+      max_bg: data.profile.max_bg,
+      target_bg: data.profile.target_bg,
+      sens: data.profile.sens,
+      max_iob: data.profile.max_iob,
+      temptargetSet: data.profile.temptargetSet,
+      out_units: data.profile.out_units ?? "mg/dL",
+      enable_autoISF: data.profile.enable_autoISF,
+      enableSMB_EvenOn_OddOff_always: data.profile.enableSMB_EvenOn_OddOff_always,
+      iob_threshold_percent: data.profile.iob_threshold_percent,
+      profile_percentage: data.profile.profile_percentage,
+      high_temptarget_raises_sensitivity: data.profile.high_temptarget_raises_sensitivity,
+      low_temptarget_lowers_sensitivity: data.profile.low_temptarget_lowers_sensitivity,
+      sensitivity_raises_target: data.profile.sensitivity_raises_target,
+      resistance_lowers_target: data.profile.resistance_lowers_target,
+      exercise_mode: data.profile.exercise_mode,
+      autosens_max: data.profile.autosens_max,
+      half_basal_exercise_target: data.profile.half_basal_exercise_target,
+      activity_detection: data.profile.activity_detection,
+      recentSteps5Minutes: data.profile.recentSteps5Minutes,
+      recentSteps10Minutes: data.profile.recentSteps10Minutes,
+      recentSteps15Minutes: data.profile.recentSteps15Minutes,
+      recentSteps30Minutes: data.profile.recentSteps30Minutes,
+      recentSteps60Minutes: data.profile.recentSteps60Minutes,
+      phone_moved: data.profile.phone_moved,
+      time_since_start: data.profile.time_since_start,
+      activity_scale_factor: data.profile.activity_scale_factor,
+      inactivity_scale_factor: data.profile.inactivity_scale_factor,
+      ignore_inactivity_overnight: data.profile.ignore_inactivity_overnight,
+      inactivity_idle_start: data.profile.inactivity_idle_start,
+      inactivity_idle_end: data.profile.inactivity_idle_end,
+      autoISF_version: data.profile.autoISF_version,
+      autoISF_max: data.profile.autoISF_max,
+      autoISF_min: data.profile.autoISF_min,
+      bgAccel_ISF_weight: data.profile.bgAccel_ISF_weight,
+      bgBrake_ISF_weight: data.profile.bgBrake_ISF_weight,
+      pp_ISF_weight: data.profile.pp_ISF_weight,
+      lower_ISFrange_weight: data.profile.lower_ISFrange_weight,
+      higher_ISFrange_weight: data.profile.higher_ISFrange_weight,
+      dura_ISF_weight: data.profile.dura_ISF_weight,
+      smb_delivery_ratio: data.profile.smb_delivery_ratio,
+      smb_delivery_ratio_min: data.profile.smb_delivery_ratio_min,
+      smb_delivery_ratio_max: data.profile.smb_delivery_ratio_max,
+      smb_delivery_ratio_bg_range: data.profile.smb_delivery_ratio_bg_range,
+    },
+    glucose_status: {
+      glucose: data.glucoseStatus.glucose,
+      delta: data.glucoseStatus.delta,
+      short_avgdelta: data.glucoseStatus.short_avgdelta,
+      long_avgdelta: data.glucoseStatus.long_avgdelta,
+      dura_ISF_minutes: data.glucoseStatus.dura_ISF_minutes,
+      dura_ISF_average: data.glucoseStatus.dura_ISF_average,
+      parabola_fit_correlation: data.glucoseStatus.parabola_fit_correlation,
+      parabola_fit_a0: data.glucoseStatus.parabola_fit_a0,
+      parabola_fit_a1: data.glucoseStatus.parabola_fit_a1,
+      parabola_fit_a2: data.glucoseStatus.parabola_fit_a2,
+      bg_acceleration: data.glucoseStatus.bg_acceleration,
+    },
+    meal_data: {
+      carbs: data.mealData.carbs,
+      mealCOB: data.mealData.mealCOB,
+    },
+    autosens_ratio: data.autosensData.ratio,
+    microBolusAllowed: data.microBolusAllowed,
+    current_iob: data.iobData[0]?.iob ?? 0,
+    now_hour: new Date().getHours(),
+  };
+
+  return computeKotlinAutoIsfOverlay(input);
+}

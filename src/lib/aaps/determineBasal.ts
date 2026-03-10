@@ -1,5 +1,6 @@
 import type { AutoISFProfile, GlucoseStatus, CurrentTemp, IobData, AutoSensData, MealData, DetermineBasalResult, DetermineBasalData } from "../types";
 import {  determine_basal as determineBasalJS } from "./determine-basal.mjs";
+import { computeAutoIsfOverlay } from "../kmp/calcEngine";
 
 export function determineBasalWrapper(
   glucose_status: GlucoseStatus,
@@ -74,8 +75,15 @@ export function determineBasal(determineBasalData: DetermineBasalData): Determin
  
   console.error=()=>{}
   console.log=()=>{}
- const result=determineBasalWrapper(determineBasalData.glucoseStatus, determineBasalData.currentTemp, determineBasalData.iobData, determineBasalData.profile, determineBasalData.autosensData, determineBasalData.mealData, tempBasalFunctions, determineBasalData.microBolusAllowed, determineBasalData.reservoirData, determineBasalData.currentTime, determineBasalData.flatBGsDetected);
- console.error=oldErrorLog;
- console.log=oldLog;
- return result
+  const result=determineBasalWrapper(determineBasalData.glucoseStatus, determineBasalData.currentTemp, determineBasalData.iobData, determineBasalData.profile, determineBasalData.autosensData, determineBasalData.mealData, tempBasalFunctions, determineBasalData.microBolusAllowed, determineBasalData.reservoirData, determineBasalData.currentTime, determineBasalData.flatBGsDetected);
+  console.error=oldErrorLog;
+  console.log=oldLog;
+  try {
+    const overlay = computeAutoIsfOverlay(determineBasalData);
+    result.variable_sens = overlay.variable_sens;
+    result.autoISF_msg = overlay.autoISF_msg;
+  } catch (error) {
+    console.warn("Failed to compute Kotlin AutoISF overlay", error);
+  }
+  return result
 }
