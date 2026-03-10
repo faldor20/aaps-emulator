@@ -1,12 +1,13 @@
 import {generate as generateJs} from './index.js';
+import { calculateIobArray, calculateIobFromHistory } from '../../kmp/calcEngine';
 
 
 type Inputs = {
-    clock: Date;
-    history: any[];
-    history24: any[];
+    clock: Date | string;
+    history?: any[];
+    history24?: any[];
     profile: any;
-    autosens: any;
+    autosens?: any;
 }
 
 /**
@@ -16,6 +17,11 @@ export function generate(inputs:Inputs, currentIOBOnly:boolean, treatments:any=n
     if (treatments!==undefined&&treatments.length===0){
         throw new Error("treatments is empty, that would cause the calculation to always just return 0");
     }
-    return generateJs(inputs, currentIOBOnly, treatments);
+    if (!treatments) {
+        if (inputs.history) {
+            return calculateIobFromHistory(inputs.clock, inputs.profile, inputs.history, inputs.history24 ?? [], inputs.autosens, currentIOBOnly);
+        }
+        return generateJs(inputs, currentIOBOnly, treatments);
+    }
+    return calculateIobArray(inputs.clock, inputs.profile, treatments, currentIOBOnly);
 }
-

@@ -1,10 +1,20 @@
-import { computeAutoIsfOverlay as computeKotlinAutoIsfOverlay } from "@aaps/calc-engine";
-import type { AutoIsfOverlayInput, AutoIsfOverlayResult } from "@aaps/calc-engine";
+import * as calc from "@aaps/calc-engine";
 
-import type { DetermineBasalData } from "../types";
+import type { DetermineBasalData, IobData, InsulinConfig } from "../types";
+
+type AutoIsfOverlayResult = import("@aaps/calc-engine").AutoIsfOverlayResult;
+
+type CalcEngineExports = typeof calc & {
+  computeAutoIsfOverlay(input: unknown): AutoIsfOverlayResult;
+  computeDetermineBasal(input: unknown): Record<string, unknown>;
+  calculateIobArray(input: unknown): Array<Record<string, unknown>>;
+  calculateIobFromHistory(input: unknown): Array<Record<string, unknown>>;
+};
+
+const engine = calc as CalcEngineExports;
 
 export function computeAutoIsfOverlay(data: DetermineBasalData): AutoIsfOverlayResult {
-  const input: AutoIsfOverlayInput = {
+  const input = {
     profile: {
       min_bg: data.profile.min_bg,
       max_bg: data.profile.max_bg,
@@ -71,8 +81,182 @@ export function computeAutoIsfOverlay(data: DetermineBasalData): AutoIsfOverlayR
     autosens_ratio: data.autosensData.ratio,
     microBolusAllowed: data.microBolusAllowed,
     current_iob: data.iobData[0]?.iob ?? 0,
-    now_hour: new Date().getHours(),
+    now_hour: new Date(data.currentTime).getHours(),
+  } as const;
+
+  return engine.computeAutoIsfOverlay(input as unknown);
+}
+
+type SimpleTreatment = {
+  date?: Date | string | number;
+  started_at?: Date | string | number;
+  created_at?: Date | string | number;
+  insulin?: number;
+  amount?: number;
+  duration?: number;
+  rate?: number;
+  temp?: string;
+  _type?: string;
+};
+
+type IobProfile = InsulinConfig & {
+  basalprofile: { minutes: number; rate: number }[];
+  target_bg?: number;
+  out_units?: string;
+};
+
+function toTimestamp(value: Date | string | number | undefined): number {
+  if (value === undefined) return 0;
+  return value instanceof Date ? value.getTime() : new Date(value).getTime();
+}
+
+function mapIobValue(value: Record<string, unknown>) {
+  const zeroTemp = value.iobWithZeroTemp as Record<string, unknown> | undefined | null;
+  return {
+    iob: Number(value.iob ?? 0),
+    basaliob: Number(value.basaliob ?? 0),
+    bolussnooze: Number(value.bolussnooze ?? 0),
+    activity: Number(value.activity ?? 0),
+    lastBolusTime: Number(value.lastBolusTime ?? 0),
+    time: Number(value.time ?? 0),
+    iobWithZeroTemp: zeroTemp
+      ? {
+          iob: Number(zeroTemp.iob ?? 0),
+          basaliob: Number(zeroTemp.basaliob ?? 0),
+          bolussnooze: Number(zeroTemp.bolussnooze ?? 0),
+          activity: Number(zeroTemp.activity ?? 0),
+          lastBolusTime: Number(zeroTemp.lastBolusTime ?? 0),
+          time: Number(zeroTemp.time ?? 0),
+        }
+      : undefined,
+  };
+}
+
+export function computeDetermineBasal(data: DetermineBasalData) {
+  const input = {
+    profile: {
+      ...data.profile,
+      out_units: data.profile.out_units ?? "mg/dL",
+      variable_sens: data.profile.sens,
+    },
+    glucose_status: data.glucoseStatus,
+    currenttemp: data.currentTemp,
+    iob_data_array: data.iobData.map((item) => ({
+      ...item,
+      iobWithZeroTemp: item.iobWithZeroTemp,
+    })),
+    meal_data: {
+      ...data.mealData,
+      bwFound: data.mealData.bwFound ?? false,
+      bwCarbs: data.mealData.bwCarbs ?? false,
+      usedMinCarbsImpact: 0,
+    },
+    autosens_data: data.autosensData,
+    microBolusAllowed: data.microBolusAllowed,
+    currentTime: data.currentTime,
+    currentHour: new Date(data.currentTime).getHours(),
+    currentMinute: new Date(data.currentTime).getMinutes(),
+    flatBGsDetected: data.flatBGsDetected,
   };
 
-  return computeKotlinAutoIsfOverlay(input);
+  return engine.computeDetermineBasal(input);
+}
+
+export function calculateIobArray(clock: Date | string | number, profile: IobProfile, treatments: SimpleTreatment[], currentIOBOnly: boolean): IobData {
+  const now = toTimestamp(clock);
+  const input = {
+    now,
+    currentIOBOnly,
+    predictionMinutes: 240,
+    profile: {
+      dia: profile.dia,
+      curve: profile.curve,
+      useCustomPeakTime: profile.useCustomPeakTime,
+      insulinPeakTime: profile.insulinPeakTime,
+      peak: profile.peak,
+      basalprofile: profile.basalprofile,
+      timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
+      targetBg: profile.target_bg ?? 100,
+      outUnits: profile.out_units ?? "mg/dL",
+    },
+    boluses: treatments
+      .filter((treatment) => typeof treatment.insulin === "number" || treatment._type === "Bolus")
+      .map((treatment) => ({
+        timestamp: toTimestamp(treatment.started_at ?? treatment.date ?? treatment.created_at),
+        amount: treatment.insulin ?? treatment.amount ?? 0,
+        type: "NORMAL",
+        isBasalInsulin: false,
+        isValid: true,
+      })),
+    tempBasals: treatments
+      .filter((treatment) => treatment._type === "Temp Basal" || (typeof treatment.rate === "number" && typeof treatment.duration === "number"))
+      .map((treatment) => ({
+        timestamp: toTimestamp(treatment.started_at ?? treatment.date ?? treatment.created_at),
+        duration: (treatment.duration ?? 0) * 60 * 1000,
+        rate: treatment.rate ?? 0,
+        isAbsolute: treatment.temp !== "percent",
+        type: "NORMAL",
+        isValid: true,
+      })),
+    extendedBoluses: [],
+    pumpFakingTempsByExtendedBoluses: false,
+    bolusSnoozeDivisor: 2,
+    includeZeroTemp: false,
+    useAutosens: false,
+    autosensRatio: 1,
+    exerciseMode: false,
+    halfBasalExerciseTarget: 160,
+    isTempTarget: false,
+  };
+
+  return engine.calculateIobArray(input).map(mapIobValue);
+}
+
+export function calculateIobFromHistory(
+  clock: Date | string | number,
+  profile: IobProfile,
+  history: Array<Record<string, unknown>>,
+  history24: Array<Record<string, unknown>> = [],
+  autosens: { ratio: number } | undefined,
+  currentIOBOnly: boolean,
+): IobData {
+  const now = toTimestamp(clock);
+  const mapHistory = (entry: Record<string, unknown>) => ({
+    kind: String(entry._type ?? entry.eventType ?? ""),
+    timestamp: toTimestamp((entry.timestamp ?? entry.started_at ?? entry.date) as Date | string | number | undefined),
+    createdAt: toTimestamp((entry.created_at ?? entry.started_at ?? entry.date) as Date | string | number | undefined),
+    amount: Number(entry.amount ?? entry.insulin ?? 0),
+    rate: Number(entry.rate ?? entry.absolute ?? 0),
+    duration: Number(entry.duration ?? entry["duration (min)"] ?? 0),
+    temp: String(entry.temp ?? "absolute"),
+  });
+
+  const input = {
+    now,
+    currentIOBOnly,
+    predictionMinutes: 240,
+    profile: {
+      dia: profile.dia,
+      curve: profile.curve,
+      useCustomPeakTime: profile.useCustomPeakTime,
+      insulinPeakTime: profile.insulinPeakTime,
+      peak: profile.peak,
+      basalprofile: profile.basalprofile,
+      timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
+      targetBg: profile.target_bg ?? 100,
+      outUnits: profile.out_units ?? "mg/dL",
+    },
+    history: history.map(mapHistory),
+    history24: history24.map(mapHistory),
+    pumpFakingTempsByExtendedBoluses: false,
+    bolusSnoozeDivisor: 2,
+    includeZeroTemp: true,
+    useAutosens: Boolean(autosens),
+    autosensRatio: autosens?.ratio ?? 1,
+    exerciseMode: Boolean((profile as Record<string, unknown>).exercise_mode),
+    halfBasalExerciseTarget: Number((profile as Record<string, unknown>).half_basal_exercise_target ?? 160),
+    isTempTarget: Boolean((profile as Record<string, unknown>).temptargetSet),
+  };
+
+  return engine.calculateIobFromHistory(input).map(mapIobValue);
 }

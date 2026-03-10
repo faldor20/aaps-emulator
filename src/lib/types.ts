@@ -7,6 +7,11 @@ export type GlucoseValue = {
     noise: number;
 }
 
+export type BasalRate = {
+    minutes: number;
+    rate: number;
+}
+
 export type AutoISFProfile = {
     max_iob: number;
     type: string;
@@ -80,6 +85,7 @@ export type AutoISFProfile = {
     time_since_start: number;
     noisyCGMTargetMultiplier?: number;
     maxRaw?: number;
+    basalprofile?: BasalRate[];
 }
 
 

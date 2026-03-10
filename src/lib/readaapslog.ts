@@ -1,4 +1,4 @@
-import type { AutoISFProfile, AutoSensData, BolusData, CurrentTemp, DetermineBasalData, GlucoseStatus, IobData, IobDataValue, MealData } from "./types";
+import type { AutoISFProfile, AutoSensData, BasalRate, BolusData, CurrentTemp, DetermineBasalData, GlucoseStatus, IobData, IobDataValue, MealData } from "./types";
 
 type AnalysisDetermineBasalRecord = {
     schemaVersion: number;
@@ -126,6 +126,14 @@ function normalizeProfile(profile: AutoISFProfile): AutoISFProfile {
         remainingCarbsFraction: profile.remainingCarbsFraction ?? 1,
         noisyCGMTargetMultiplier: profile.noisyCGMTargetMultiplier ?? 1.1,
         maxRaw: profile.maxRaw ?? 250,
+        basalprofile: profile.basalprofile?.map(normalizeBasalRate),
+    };
+}
+
+function normalizeBasalRate(basalRate: BasalRate): BasalRate {
+    return {
+        minutes: basalRate.minutes,
+        rate: basalRate.rate,
     };
 }
 
