@@ -26,9 +26,11 @@ export type AutoISFProfile = {
     adv_target_adjustments: boolean;
     exercise_mode: boolean;
     half_basal_exercise_target: number;
+    full_basal_exercise_target?: number;
     maxCOB: number;
     skip_neutral_temps: boolean;
     remainingCarbsCap: number;
+    remainingCarbsFraction?: number;
     enableUAM: boolean;
     A52_risk_enable: boolean;
     SMBInterval: number;
@@ -76,6 +78,8 @@ export type AutoISFProfile = {
     inactivity_idle_start: number;
     inactivity_idle_end: number;
     time_since_start: number;
+    noisyCGMTargetMultiplier?: number;
+    maxRaw?: number;
 }
 
 
@@ -104,7 +108,12 @@ export type IobDataValue = {
     bolussnooze: number;
     activity: number;
     lastBolusTime: number;
-    time: Date;
+    time: number;
+    lastTemp?: {
+        date: number;
+        duration: number;
+        rate: number;
+    };
     iobWithZeroTemp?: IobDataValue;
 }
 export type IobData = IobDataValue[];
@@ -123,6 +132,8 @@ export type MealData = {
     slopeFromMinDeviation: number;
     lastBolusTime: number;
     lastCarbTime: number;
+    bwFound?: boolean;
+    bwCarbs?: boolean;
 }
 export type AutoSensData = {
     ratio: number;

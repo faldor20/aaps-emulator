@@ -1,6 +1,18 @@
 # AAPS emulator
 A very experimental and in-dev web ui for emulating autisf to assist users tune their loop.
 
+## Input format
+This emulator now imports only AndroidAPS `analysis.log` exports.
+
+- Enable the `ANALYSIS` log option in AndroidAPS before collecting data.
+- Import `analysis.log` directly, or a zip export that contains `analysis.log`.
+- The importer expects JSON Lines records with `schemaVersion: 1`.
+- Supported events today are `aps.determine_basal` and `treatment.bolus`.
+- Legacy plain-text AndroidAPS logs are no longer supported.
+
+## Sample fixture
+For parser development and regression testing, see `src/lib/fixtures/analysis-log.sample.jsonl`.
+
 ## Developing
 **This project uses pnpm not npm, ensure you have it installed** 
 Once you've created a project and installed dependencies with `pnpm install` start a development server:

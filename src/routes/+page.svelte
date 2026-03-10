@@ -45,8 +45,13 @@ import { parseLog} from "$lib/readaapslog";
                     }
                 }
                 
+                const analysisFiles = allFiles.filter((file) => file.name.toLowerCase().includes('analysis'));
+                if (analysisFiles.length === 0) {
+                    throw new Error('No analysis log files found. Please select `analysis.log` files or exports containing them.');
+                }
+
                 // Sort all files by name
-                const sortedFiles = allFiles.sort((a, b) => a.name.localeCompare(b.name));
+                const sortedFiles = analysisFiles.sort((a, b) => a.name.localeCompare(b.name));
                 
                 const logs = await Promise.all(
                     sortedFiles.map(async (file) => {
@@ -112,7 +117,7 @@ import { parseLog} from "$lib/readaapslog";
         <MainView />
     {:else}
         <div>
-            <p>Please select one or more log files/zips of log files:</p>
+            <p>Please select one or more `analysis.log` files or exported zips:</p>
             <input type="file" on:change={handleFileSelect} multiple />
             <StartupSettings bind:insulinConfig />
             {#if savedLogs.length > 0}
@@ -139,7 +144,7 @@ import { parseLog} from "$lib/readaapslog";
             {/if}
 
             <h2>Using the emulator:</h2>
-            <p>1. select your log files (they must be the logs, not zip files, extract the logs from the zip files for older logs)</p>
+            <p>1. select your `analysis.log` files or log export zips</p>
             <p> Now you're looking at the graph of your data</p>
             <br> Click any data point to show the calculation and preditions at ithat point<br>
             Drag the pink line to a point. all points after that will be emulated.<br>
