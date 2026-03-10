@@ -13,6 +13,7 @@
         pkgs.nodePackages.prettier
         pkgs.jdk
         pkgs.kotlin
+        pkgs.gradle
       ];
     };
 }
