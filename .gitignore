@@ -5,6 +5,8 @@ node_modules
 .vercel
 /.svelte-kit
 /build
+/kmp/calc-engine/.gradle
+/kmp/calc-engine/build
 
 # OS
 .DS_Store

@@ -3,11 +3,13 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build",
+    "dev": "pnpm run build:kotlin && vite dev",
+    "build": "pnpm run build:kotlin && vite build",
+    "build:kotlin": "bash ./scripts/build-kotlin-package.sh",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "test": "vitest run"
   },
   "packageManager": "pnpm@9.12.1",
   "devDependencies": {
@@ -23,6 +25,7 @@
   },
   "type": "module",
   "dependencies": {
+    "@aaps/calc-engine": "file:packages/aaps-calc-engine",
     "dexie": "^4.0.9",
     "jszip": "^3.10.1",
     "moment": "^2.30.1",
