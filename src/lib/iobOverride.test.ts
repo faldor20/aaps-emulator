@@ -15,6 +15,7 @@ function buildBolusOnlyIob(stepTime: number, currentBasal: number, insulinAmount
                 profile: {
                     dia: 9,
                     peak: 55,
+                    insulinModel: 'ultra-rapid',
                     useCustomPeakTime: false,
                     insulinPeakTime: 55,
                     curve: 'ultra-rapid',
@@ -206,6 +207,7 @@ describe('iobOverride', () => {
         const replayProfile = {
             dia: 9,
             peak: 55,
+            insulinModel: 'ultra-rapid',
             useCustomPeakTime: false,
             insulinPeakTime: 55,
             curve: 'ultra-rapid',

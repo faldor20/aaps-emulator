@@ -86,6 +86,12 @@ export type AutoISFProfile = {
     noisyCGMTargetMultiplier?: number;
     maxRaw?: number;
     basalprofile?: BasalRate[];
+    dia?: number;
+    insulinModel?: string;
+    insulinPeakTime?: number;
+    useCustomPeakTime?: boolean;
+    peak?: number;
+    curve?: string;
 }
 
 

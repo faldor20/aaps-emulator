@@ -133,11 +133,19 @@ function mapIobValue(value: Record<string, unknown>) {
 }
 
 export function computeDetermineBasal(data: DetermineBasalData) {
+  const dia = data.profile.dia ?? 9;
+  const insulinModel = data.profile.insulinModel ?? data.profile.curve ?? "rapid-acting";
+  const insulinPeakTime = data.profile.insulinPeakTime ?? data.profile.peak ?? 0;
+  const useCustomPeakTime = data.profile.useCustomPeakTime ?? false;
   const input = {
     profile: {
       ...data.profile,
       out_units: data.profile.out_units ?? "mg/dL",
       variable_sens: data.profile.sens,
+      dia,
+      insulinModel,
+      insulinPeakTime,
+      useCustomPeakTime,
     },
     glucose_status: data.glucoseStatus,
     currenttemp: data.currentTemp,
@@ -170,10 +178,9 @@ export function calculateIobArray(clock: Date | string | number, profile: IobPro
     predictionMinutes: 240,
     profile: {
       dia: profile.dia,
-      curve: profile.curve,
+      insulinModel: profile.curve,
       useCustomPeakTime: profile.useCustomPeakTime,
       insulinPeakTime: profile.insulinPeakTime,
-      peak: profile.peak,
       basalprofile: profile.basalprofile,
       timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
       targetBg: profile.target_bg ?? 100,
@@ -237,10 +244,9 @@ export function calculateIobFromHistory(
     predictionMinutes: 240,
     profile: {
       dia: profile.dia,
-      curve: profile.curve,
+      insulinModel: profile.curve,
       useCustomPeakTime: profile.useCustomPeakTime,
       insulinPeakTime: profile.insulinPeakTime,
-      peak: profile.peak,
       basalprofile: profile.basalprofile,
       timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
       targetBg: profile.target_bg ?? 100,

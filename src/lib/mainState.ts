@@ -29,6 +29,16 @@ export const insulinConfig = atom<InsulinConfig>({
     insulinPeakTime:55
 });
 
+function applyInsulinConfig(step: DetermineBasalData, selectedInsulinConfig: InsulinConfig): DetermineBasalData {
+    return {
+        ...step,
+        profile: {
+            ...step.profile,
+            ...selectedInsulinConfig,
+        },
+    };
+}
+
 
 function generateIOB(history: ReplayHistoryItem[], currentTime: Date, profile: Record<string, unknown>, autosens: { ratio: number } | undefined) {
     const inputs = {
@@ -58,6 +68,7 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
     console.log("recalculating overridden steps");
     const emulatedTreatments: ReplayHistoryItem[] = [];
     const originalTreatments: ReplayHistoryItem[] = [];
+    const selectedInsulinConfig = insulinConfig.get();
 
     if (overriddenStep !== undefined && profileOverrideConfig !== undefined) {
         let lastStep: DetermineBasalData | null = null;
@@ -85,12 +96,14 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
                 const newProfile = { ...step.profile, ...profileOverrideConfig };
                 // const newProfile = step.profile;
                 const newStep = JSON.parse(JSON.stringify({ ...step, profile: newProfile }));
+                const insulinAwareNewStep = applyInsulinConfig(newStep, selectedInsulinConfig);
+                const insulinAwareStep = applyInsulinConfig(step, selectedInsulinConfig);
                 
                 if (emulatedTreatments.length > 0 || originalTreatments.length > 0) {
                     console.log("calculating emulated iob");
                     const stepTime = new Date(step.iobData[0].time);
-                    const newIob = calculateEmulatedIOB(step, insulinConfig.get(), stepTime, emulatedTreatments);
-                    const ogIob = calculateEmulatedIOB(step, insulinConfig.get(), stepTime, originalTreatments);
+                    const newIob = calculateEmulatedIOB(step, selectedInsulinConfig, stepTime, emulatedTreatments);
+                    const ogIob = calculateEmulatedIOB(step, selectedInsulinConfig, stepTime, originalTreatments);
                    
                     if(ogIob[0]!= step.iobData[0]){
                         //This should keep happpening until we add basal changes into the emulation. 
@@ -105,12 +118,12 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
                     // Keep the emulator override path aligned with determine-basal by deriving
                     // both the main and zero-temp activity deltas from the recalculated IOB arrays.
                     const differenceIob = buildIobDelta(newIob, ogIob);
-                    newStep.iobData = applyIobDelta(newStep.iobData, differenceIob);
-                    console.log("finalIob:", newStep.iobData[0].iob, "originalIob:", step.iobData[0].iob);
+                    insulinAwareNewStep.iobData = applyIobDelta(insulinAwareNewStep.iobData, differenceIob);
+                    console.log("finalIob:", insulinAwareNewStep.iobData[0].iob, "originalIob:", step.iobData[0].iob);
                 }
 
-                const result = determineBasalUseProfileUnits(newStep);
-                const og_result = determineBasalUseProfileUnits(step);
+                const result = determineBasalUseProfileUnits(insulinAwareNewStep);
+                const og_result = determineBasalUseProfileUnits(insulinAwareStep);
 
                 console.log("result units", result.units ?? undefined);
                 console.log("og_result units", og_result.units ?? undefined);
@@ -121,7 +134,7 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
                 originalTreatments.push(...buildReplayHistory(og_result, new Date(step.currentTime)));
 
 
-                console.log("newStep.iobData[0].iob", newStep.iobData[0].iob);
+                console.log("newStep.iobData[0].iob", insulinAwareNewStep.iobData[0].iob);
                 console.log("step.iobData[0].iob", step.iobData[0].iob);
                 return {
                     og:
@@ -129,14 +142,15 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
                     ,
                     emulated:{
                     ...result,
-                    activity: newStep.iobData[0].activity,
-                    bgi: calculateBgi(newStep.iobData[0].activity, result.variable_sens),
+                    activity: insulinAwareNewStep.iobData[0].activity,
+                    bgi: calculateBgi(insulinAwareNewStep.iobData[0].activity, result.variable_sens),
 
-                    currentTime: new Date(newStep.glucoseStatus.date),
-                    is_mg_dl: newStep.profile.out_units !== "mmol/L"
+                    currentTime: new Date(insulinAwareNewStep.glucoseStatus.date),
+                    is_mg_dl: insulinAwareNewStep.profile.out_units !== "mmol/L"
                 }};
             }
-            const result = determineBasalUseProfileUnits(step);
+            const insulinAwareStep = applyInsulinConfig(step, selectedInsulinConfig);
+            const result = determineBasalUseProfileUnits(insulinAwareStep);
             return {og:{ ...result, currentTime: new Date(step.glucoseStatus.date), is_mg_dl: step.profile.out_units !== "mmol/L" },
                 emulated:undefined};
 
@@ -146,8 +160,8 @@ export const results: ReadableAtom<EmulationResult[]> = computed([steps, overrid
         });
     } else {
         return steps.map((step) => {
-            
-            const result = determineBasalUseProfileUnits(step);
+            const insulinAwareStep = applyInsulinConfig(step, selectedInsulinConfig);
+            const result = determineBasalUseProfileUnits(insulinAwareStep);
             return {og:{ ...result, currentTime: new Date(step.glucoseStatus.date), is_mg_dl: step.profile.out_units !== "mmol/L" },
                 emulated:undefined};
         });
