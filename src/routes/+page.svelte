@@ -112,30 +112,52 @@ import { parseLog} from "$lib/readaapslog";
     };
 </script>
 
-<div class="app">
+<div class="w-full h-full min-h-screen bg-slate-50 flex flex-col items-center">
     {#if $importedLog}
-        <MainView />
+        <div class="w-full h-full flex-grow p-4 md:p-6">
+            <MainView />
+        </div>
     {:else}
-        <div>
-            <p>Please select one or more `analysis.log` files or exported zips:</p>
-            <input type="file" on:change={handleFileSelect} multiple />
-            <StartupSettings bind:insulinConfig />
+        <div class="max-w-4xl w-full mx-auto px-4 py-12 flex flex-col gap-8">
+            <!-- Header section -->
+            <div class="text-center">
+                <h1 class="text-3xl font-bold text-slate-800 mb-3">AAPS Emulator</h1>
+                <p class="text-slate-600 text-lg">Select one or more <code class="bg-slate-200 px-1.5 py-0.5 rounded text-sm text-slate-700">analysis.log</code> files or exported zips to begin.</p>
+            </div>
+
+            <!-- Upload Zone -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 flex flex-col items-center justify-center gap-6">
+                <label class="w-full max-w-md flex flex-col items-center px-4 py-8 bg-slate-50 text-blue-500 rounded-xl tracking-wide uppercase border border-blue-500 border-dashed cursor-pointer hover:bg-blue-50 hover:text-blue-600 transition-colors">
+                    <svg class="w-8 h-8 mb-2" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+                        <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
+                    </svg>
+                    <span class="text-base font-semibold leading-normal">Select Files</span>
+                    <input type="file" class="hidden" on:change={handleFileSelect} multiple />
+                </label>
+                
+                <div class="w-full max-w-sm">
+                    <StartupSettings bind:insulinConfig />
+                </div>
+            </div>
+
             {#if savedLogs.length > 0}
-                <div class="saved-logs">
-                    <div class="saved-logs-header">
-                        <h3>Previously imported logs:</h3>
+                <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 overflow-hidden">
+                    <div class="flex justify-between items-center mb-4 pb-4 border-b border-slate-100">
+                        <h3 class="text-lg font-semibold text-slate-800">Previously imported logs</h3>
                         <button 
-                            class="cleanup-button" 
+                            class="px-3 py-1.5 text-sm font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-slate-300"
                             on:click={keepLatestLogs}
                             title="Keep only the 5 most recent logs">
                             Keep Latest 5
                         </button>
                     </div>
-                    <ul>
+                    <ul class="flex flex-col gap-2">
                         {#each savedLogs as log}
                             <li>
-                                <button on:click={() => loadSavedLog(log.name)}>
-                                    {log.name}
+                                <button 
+                                    class="w-full text-left px-4 py-3 rounded-lg bg-slate-50 hover:bg-blue-50 border border-slate-100 hover:border-blue-200 text-slate-700 hover:text-blue-700 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                    on:click={() => loadSavedLog(log.name)}>
+                                    <span class="font-medium truncate block">{log.name}</span>
                                 </button>
                             </li>
                         {/each}
@@ -143,61 +165,25 @@ import { parseLog} from "$lib/readaapslog";
                 </div>
             {/if}
 
-            <h2>Using the emulator:</h2>
-            <p>1. select your `analysis.log` files or log export zips</p>
-            <p> Now you're looking at the graph of your data</p>
-            <br> Click any data point to show the calculation and preditions at ithat point<br>
-            Drag the pink line to a point. all points after that will be emulated.<br>
-            Adjust the settings in the box to see how your iob and smb would have been different if you had been using a different settings.
-            <br>
-            <b>Note:</b> The Emulation will stop if you have changed the target bg, isf or bg_accel_isf_weight and those values change in the original data. 
-            This is becasue it's not clear what the emulation should do given you have overidden these settings when they now have different values.
-        
+            <!-- Instructions -->
+            <div class="bg-blue-50 rounded-2xl p-6 border border-blue-100 text-blue-900">
+                <h2 class="text-xl font-bold mb-4 flex items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="w-5 h-5">
+                      <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a.75.75 0 000 1.5h.253a.25.25 0 01.244.304l-.459 2.066A1.75 1.75 0 0010.747 15H11a.75.75 0 000-1.5h-.253a.25.25 0 01-.244-.304l.459-2.066A1.75 1.75 0 009.253 9H9z" clip-rule="evenodd" />
+                    </svg>
+                    Using the emulator
+                </h2>
+                <ul class="space-y-3 list-disc list-inside text-blue-800">
+                    <li>Select your <code class="bg-blue-100/50 px-1 py-0.5 rounded text-sm">analysis.log</code> files or log export zips.</li>
+                    <li>You'll then see a graph of your data.</li>
+                    <li>Click any data point to show the calculation and predictions at that point.</li>
+                    <li>Drag the pink line to a point; all points after that will be emulated.</li>
+                    <li>Adjust the settings in the box to see how your IOB and SMB would have differed with alternate settings.</li>
+                </ul>
+                <div class="mt-4 p-4 bg-yellow-50 rounded-lg border border-yellow-200 text-yellow-800 text-sm">
+                    <strong class="font-semibold text-yellow-900">Note:</strong> The emulation will stop if you have changed the target BG, ISF, or <code class="text-xs font-mono">bg_accel_isf_weight</code> and those values change in the original data. This is because it's not clear what the emulation should do when your overrides conflict with differing baseline values.
+                </div>
+            </div>
         </div>
     {/if}
 </div>
-
-<style>
-    .app {
-        width: 98vw;
-        height: 98vh;
-    }
-    :global(*) {
-        box-sizing: border-box;
-    }
-    .saved-logs {
-        margin-top: 20px;
-    }
-    .saved-logs ul {
-        list-style: none;
-        padding: 0;
-    }
-    .saved-logs li {
-        margin: 10px 0;
-    }
-    .saved-logs button {
-        padding: 5px 10px;
-        cursor: pointer;
-    }
-    .saved-logs-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-
-    .cleanup-button {
-        padding: 5px 10px;
-        background-color: #f0f0f0;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        cursor: pointer;
-    }
-
-    .cleanup-button:hover {
-        background-color: #e0e0e0;
-    }
-    StartupSettings{
-        margin-top: 1em;
-        max-width: 10em;
-    }
-</style>
