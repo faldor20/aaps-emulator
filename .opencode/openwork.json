@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "workspace": {
+    "name": "aaps-emulator",
+    "createdAt": 1773277672120,
+    "preset": "starter"
+  },
+  "authorizedRoots": [
+    "/home/eli/Code/js/aaps-emulator"
+  ]
+}
