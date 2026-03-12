@@ -6,8 +6,9 @@ This emulator now imports only AndroidAPS `analysis.log` exports.
 
 - Enable the `ANALYSIS` log option in AndroidAPS before collecting data.
 - Import `analysis.log` directly, or a zip export that contains `analysis.log`.
-- The importer expects JSON Lines records with `schemaVersion: 1`.
-- Supported events today are `aps.determine_basal` and `treatment.bolus`.
+- The importer supports JSON Lines records with `schemaVersion: 1` and `schemaVersion: 2`.
+- Supported events today are `aps.determine_basal`, `treatment.bolus`, `treatment.temp_basal`, and `replay.seed`.
+- `schemaVersion: 2` can include replay seed history for higher-fidelity Plan C replay.
 - Legacy plain-text AndroidAPS logs are no longer supported.
 
 ## Sample fixture

@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+
+import { readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import process from 'node:process';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+
+async function resolveViteNodePath() {
+    const pnpmDir = join(REPO_ROOT, 'node_modules', '.pnpm');
+    const entries = await readdir(pnpmDir, { withFileTypes: true });
+    const match = entries
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith('vite-node@'))
+        .map((entry) => join(pnpmDir, entry.name, 'node_modules', 'vite-node', 'vite-node.mjs'))
+        .sort()[0];
+
+    if (!match) {
+        throw new Error('Could not locate vite-node runtime in node_modules/.pnpm');
+    }
+
+    return match;
+}
+
+function parseArgs(argv) {
+    const args = [...argv];
+    let json = false;
+    let fixturePath;
+    let overrideStart;
+    let overrideProfile;
+
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index];
+
+        if (arg === '--json') {
+            json = true;
+            continue;
+        }
+
+        if (arg === '--override-start') {
+            overrideStart = args[index + 1];
+            if (!overrideStart) {
+                throw new Error('--override-start requires a value');
+            }
+            index += 1;
+            continue;
+        }
+
+        if (arg === '--override-profile') {
+            overrideProfile = args[index + 1];
+            if (!overrideProfile) {
+                throw new Error('--override-profile requires a value');
+            }
+            index += 1;
+            continue;
+        }
+
+        if (fixturePath) {
+            throw new Error(`Unexpected argument: ${arg}`);
+        }
+
+        fixturePath = arg;
+    }
+
+    if (!fixturePath) {
+        throw new Error('Usage: node scripts/replay-validation-report.mjs [--json] [--override-start <ms|iso> --override-profile <json>] <fixture.jsonl>');
+    }
+
+    if ((overrideStart && !overrideProfile) || (!overrideStart && overrideProfile)) {
+        throw new Error('--override-start and --override-profile must be provided together');
+    }
+
+    return { fixturePath, json, overrideStart, overrideProfile };
+}
+
+function round(value) {
+    return Number(value.toFixed(3));
+}
+
+function toJsonReport(report, fixturePath) {
+    return {
+        fixturePath,
+        fidelity: report.fidelity,
+        missingEventClasses: report.missingEventClasses,
+        tolerances: report.tolerances,
+        summary: {
+            ...report.summary,
+            meanAbsBgDelta: round(report.summary.meanAbsBgDelta),
+            meanAbsEventualBgDelta: round(report.summary.meanAbsEventualBgDelta),
+            maxAbsEventualBgDelta: round(report.summary.maxAbsEventualBgDelta),
+            maxAbsRateDelta: round(report.summary.maxAbsRateDelta),
+            maxAbsDurationDelta: round(report.summary.maxAbsDurationDelta),
+            maxAbsUnitsDelta: round(report.summary.maxAbsUnitsDelta),
+            maxAbsVariableSensDelta: round(report.summary.maxAbsVariableSensDelta),
+            firstOriginalDriftTimeIso: report.summary.firstOriginalDriftTime ? new Date(report.summary.firstOriginalDriftTime).toISOString() : undefined,
+            firstEmulatedDivergenceTimeIso: report.summary.firstEmulatedDivergenceTime ? new Date(report.summary.firstEmulatedDivergenceTime).toISOString() : undefined,
+        },
+        frames: report.frames.map((frame) => ({
+            time: frame.time,
+            timeIso: new Date(frame.time).toISOString(),
+            originalVsLogged: frame.originalVsLogged,
+            emulatedVsOriginal: frame.emulatedVsOriginal,
+        })),
+    };
+}
+
+function printTextReport(report, fixturePath) {
+    const formatValidationTime = (time) => time === undefined ? undefined : new Date(time).toISOString();
+    const lines = [
+        `Fixture: ${fixturePath}`,
+        `Fidelity: ${report.fidelity.level}`,
+    ];
+
+    if (report.fidelity.reasons.length > 0) {
+        lines.push(`Reasons: ${report.fidelity.reasons.join('; ')}`);
+    }
+
+    lines.push(`Missing event classes: ${report.missingEventClasses.length > 0 ? report.missingEventClasses.join(', ') : 'none'}`);
+    lines.push('Aggregate metrics:');
+    lines.push(`- logged frames within tolerance: ${report.summary.originalWithinToleranceCount}/${report.summary.loggedFrameCount}`);
+    lines.push(`- mean eventual BG drift: ${round(report.summary.meanAbsEventualBgDelta)}`);
+    lines.push(`- max eventual BG drift: ${round(report.summary.maxAbsEventualBgDelta)}`);
+    lines.push(`- max rate drift: ${round(report.summary.maxAbsRateDelta)}`);
+    lines.push(`- emulated divergence frames: ${report.summary.emulatedDivergenceFrameCount}`);
+
+    if (report.summary.firstOriginalDriftTime !== undefined) {
+        lines.push(`- first original drift: ${formatValidationTime(report.summary.firstOriginalDriftTime)}`);
+    }
+
+    if (report.summary.firstEmulatedDivergenceTime !== undefined) {
+        lines.push(`- first emulated divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
+    }
+
+    if (report.summary.warnings.length > 0) {
+        lines.push('Warnings:');
+        for (const warning of report.summary.warnings) {
+            lines.push(`- [${warning.code}] ${warning.message}`);
+        }
+    }
+
+    lines.push('Per-frame drift:');
+    for (const frame of report.frames) {
+        const time = formatValidationTime(frame.time);
+        const original = frame.originalVsLogged;
+        const emulated = frame.emulatedVsOriginal;
+        const originalText = original?.hasReference
+            ? (original.matched ? 'original ok' : `original drift ${JSON.stringify(original.deltas)}`)
+            : 'original n/a';
+        const emulatedText = emulated
+            ? (emulated.matched ? 'emulated aligned' : `emulated diverged ${JSON.stringify(emulated.deltas)}`)
+            : 'emulated n/a';
+        lines.push(`- ${time}: ${originalText}; ${emulatedText}`);
+    }
+
+    console.log(lines.join('\n'));
+}
+
+async function runWorker(fixturePath, json, overrideStart, overrideProfile) {
+    const viteNodePath = await resolveViteNodePath();
+    const workerPath = join(SCRIPT_DIR, 'replay-validation-worker.ts');
+    const workerArgs = [viteNodePath, '--script', workerPath, fixturePath, json ? '--json' : '--text'];
+
+    if (overrideStart && overrideProfile) {
+        workerArgs.push('--override-start', overrideStart, '--override-profile', overrideProfile);
+    }
+
+    return await new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(process.execPath, workerArgs, {
+            cwd: REPO_ROOT,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        let stdout = '';
+        let stderr = '';
+
+        child.stdout.on('data', (chunk) => {
+            stdout += chunk;
+        });
+        child.stderr.on('data', (chunk) => {
+            stderr += chunk;
+        });
+        child.on('error', rejectPromise);
+        child.on('close', (code) => {
+            if (code !== 0) {
+                rejectPromise(new Error(stderr.trim() || `vite-node exited with code ${code}`));
+                return;
+            }
+            resolvePromise(stdout);
+        });
+    });
+}
+
+async function main() {
+    const { fixturePath, json, overrideStart, overrideProfile } = parseArgs(process.argv.slice(2));
+    await readFile(fixturePath, 'utf8');
+    const output = await runWorker(resolve(fixturePath), json, overrideStart, overrideProfile);
+    const report = JSON.parse(output);
+
+    if (json) {
+        console.log(JSON.stringify(toJsonReport(report, resolve(fixturePath)), null, 2));
+    } else {
+        printTextReport(report, resolve(fixturePath));
+    }
+}
+
+main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+});

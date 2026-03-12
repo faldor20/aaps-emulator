@@ -170,6 +170,12 @@ export type DetermineBasalResult = {
     rate?: number;
     duration?: number;
 }
+export type LoggedDetermineBasalOutcome = Partial<Omit<DetermineBasalResult, 'deliverAt'>> & {
+    deliverAt?: number;
+    timestamp?: number;
+    algorithm?: string;
+    variable_sens?: number;
+}
 export type DetermineBasalResultWithTime = DetermineBasalResult & {
     currentTime: Date;
     is_mg_dl: boolean;
@@ -209,9 +215,342 @@ export type ChartData = {
      is_mg_dl:  boolean;
 }
 
+export type ReplayFidelity = {
+    level: 'exact' | 'approximate';
+    reasons: string[];
+    codes?: ReplayFidelityCode[];
+    coverage?: ReplayFidelityCoverage;
+}
+
+export type ReplaySeedSource = 'imported-replay-seed' | 'derived-from-log' | 'fixture' | (string & {});
+
+export type ReplayCoverageState = 'complete' | 'partial' | 'missing' | 'unknown';
+
+export type ReplayFidelityCode =
+    | 'missing_seed_history'
+    | 'missing_history24'
+    | 'missing_basalprofile'
+    | 'missing_current_temp_anchor'
+    | 'partial_temp_coverage'
+    | 'used_inferred_events'
+    | 'duplicate_events_detected'
+    | 'invalid_timestamp_normalized'
+    | 'glucose_status_approximated';
+
+export type ReplayImportDiagnostics = {
+    missing: string[];
+    warnings: string[];
+    dedupedEvents: number;
+    invalidEvents: number;
+    currentTempHasSafeAnchor?: boolean;
+}
+
+export type ReplayDiagnostic = {
+    code: string;
+    message: string;
+    severity: 'info' | 'warning';
+    line?: number;
+    ingestOrder?: number;
+    event?: string;
+    source?: string;
+}
+
+export type ReplayEventBucket = 'seed.history' | 'seed.history24' | 'top_level';
+
+export type ReplayEventSource = 'replay.seed.history' | 'replay.seed.history24' | 'treatment.bolus' | 'treatment.temp_basal' | 'derived';
+
+export type ReplayEventProvenance = {
+    source: ReplayEventSource;
+    rawEvent: string;
+    schemaVersion: number;
+    line: number;
+    ingestOrder: number;
+    recordTimestamp?: number;
+    replaySeedSource?: string;
+}
+
+export type ReplayEventDedupeStatus = 'kept' | 'duplicate';
+
+export type ReplayFidelityCoverage = {
+    schemaVersion: number;
+    schemaVersionsSeen: number[];
+    frameCount: number;
+    replaySeedRecordCount: number;
+    importedSeedHistoryCount: number;
+    importedSeedHistory24Count: number;
+    topLevelEventCount: number;
+    canonicalEventCount: number;
+    keptEventCount: number;
+    duplicateEventCount: number;
+    droppedEventCount: number;
+    invalidTimestampCount: number;
+    hasReplaySeedCurrentTemp: boolean;
+    currentTempState: ReplayCoverageState;
+    currentTempHasSafeAnchor: boolean;
+    hasReplaySeedBasalProfile: boolean;
+    basalProfileState: ReplayCoverageState;
+    seedHistoryState: ReplayCoverageState;
+    history24State: ReplayCoverageState;
+    tempBasalEventCount: number;
+    bolusEventCount: number;
+}
+
+export type ReplaySeed = {
+    history: ReplayHistoryItem[];
+    history24: ReplayHistoryItem[];
+    currentTemp?: CurrentTemp;
+    basalprofile?: BasalRate[];
+    source?: ReplaySeedSource;
+    diagnostics: ReplayImportDiagnostics;
+}
+
+export type ReplayFrame = {
+    timestamp: number;
+    algorithm?: string;
+    input: DetermineBasalData;
+    loggedResult?: LoggedDetermineBasalOutcome;
+}
+
+export type ParsedAnalysisLog = {
+    schemaVersion: number;
+    frames: ReplayFrame[];
+    steps: DetermineBasalData[];
+    bolusData: BolusData[];
+    events: ReplayHistoryItem[];
+    canonicalEvents: ReplayCanonicalEvent[];
+    diagnostics: ReplayDiagnostic[];
+    replaySeed?: ReplaySeed;
+    fidelitySummary: ReplayFidelity;
+}
+
+export type ReplayBolusTreatment = {
+    _type: 'Bolus';
+    amount: number;
+    timestamp: string;
+    created_at: string;
+}
+
+export type ReplayTempBasalTreatment = {
+    eventType: 'Temp Basal';
+    rate: number;
+    duration: number;
+    timestamp: string;
+}
+
+export type ReplayHistoryItem = ReplayBolusTreatment | ReplayTempBasalTreatment;
+
+export type ReplayCanonicalBolusEvent = {
+    kind: 'bolus';
+    amount: number;
+    createdAt: number;
+    createdAtIso: string;
+    timestamp: number;
+    timestampIso: string;
+    dedupeKey: string;
+    bucket: ReplayEventBucket;
+    dedupeStatus: ReplayEventDedupeStatus;
+    includedInMergedHistory: boolean;
+    provenance: ReplayEventProvenance;
+    historyItem: ReplayBolusTreatment;
+}
+
+export type ReplayCanonicalTempBasalEvent = {
+    kind: 'temp_basal';
+    rate: number;
+    duration: number;
+    timestamp: number;
+    timestampIso: string;
+    dedupeKey: string;
+    bucket: ReplayEventBucket;
+    dedupeStatus: ReplayEventDedupeStatus;
+    includedInMergedHistory: boolean;
+    provenance: ReplayEventProvenance;
+    historyItem: ReplayTempBasalTreatment;
+}
+
+export type ReplayCanonicalEvent = ReplayCanonicalBolusEvent | ReplayCanonicalTempBasalEvent;
+
+export type ReplayBranchMode = 'original' | 'emulated';
+
+export type GlucoseSample = {
+    time: number;
+    bg: number;
+}
+
+export type BranchGlucoseReplayMode = 'absolute-forward' | 'differential-anchored';
+
+export type BgReplayPoint = {
+    time: number;
+    originalBg: number;
+    emulatedBg: number;
+    bgOffset: number;
+    deltaBgi: number;
+    activityDelta: number;
+}
+
+export type GlucoseStatusDerivation = {
+    glucoseStatus: GlucoseStatus;
+    reasons: string[];
+}
+
+export type BranchGlucoseState = {
+    samples: GlucoseSample[];
+    latest?: BgReplayPoint;
+    mode: BranchGlucoseReplayMode;
+    seeded: boolean;
+    lastDerivation?: GlucoseStatusDerivation;
+    approximationReasons: string[];
+}
+
+export type ReplayTimelineTreatmentPayload = {
+    historyItem: ReplayHistoryItem;
+    canonicalEvent?: ReplayCanonicalEvent;
+    frameIndex?: number;
+    reason?: string;
+};
+
+export type ReplayTimelineTreatmentEntry = {
+    kind: 'treatment' | 'inferred-treatment';
+    time: number;
+    ingestOrder: number;
+    source: string;
+    dedupeKey: string;
+    payload: ReplayTimelineTreatmentPayload;
+};
+
+export type ReplayTimelineCheckpointEntry = {
+    kind: 'checkpoint';
+    time: number;
+    ingestOrder: number;
+    source: string;
+    payload: {
+        frameIndex: number;
+        frame: ReplayFrame;
+    };
+};
+
+export type ReplayTimelineEntry = ReplayTimelineTreatmentEntry | ReplayTimelineCheckpointEntry;
+
+export type ReplayTimeline = {
+    entries: ReplayTimelineEntry[];
+    checkpointIndices: number[];
+};
+
+export type BranchValidationDelta = {
+    bg?: number;
+    eventualBG?: number;
+    rate?: number;
+    duration?: number;
+    units?: number;
+    variableSens?: number;
+};
+
+export type BranchValidationTolerances = {
+    bg: number;
+    eventualBG: number;
+    rate: number;
+    duration: number;
+    units: number;
+    variableSens: number;
+};
+
+export type BranchValidation = {
+    matched: boolean;
+    hasReference: boolean;
+    deltas: BranchValidationDelta;
+    reasons: string[];
+};
+
+export type ReplayEventClass = 'bolus' | 'temp_basal';
+
+export type ReplayValidationWarningCode =
+    | 'missing_seed_history'
+    | 'missing_history24'
+    | 'missing_basalprofile'
+    | 'partial_temp_coverage'
+    | 'missing_bolus_events'
+    | 'missing_temp_basal_events'
+    | 'large_original_drift'
+    | 'original_drift_detected'
+    | 'emulated_divergence_detected'
+    | 'no_logged_results';
+
+export type ReplayValidationWarning = {
+    code: ReplayValidationWarningCode | (string & {});
+    message: string;
+};
+
+export type ReplayValidationFrame = {
+    time: number;
+    logged?: LoggedDetermineBasalOutcome;
+    original?: EmulationBranch;
+    emulated?: EmulationBranch;
+    originalVsLogged?: BranchValidation;
+    emulatedVsOriginal?: BranchValidation;
+};
+
+export type ReplayValidationSummary = {
+    totalFrames: number;
+    loggedFrameCount: number;
+    originalWithinToleranceCount: number;
+    originalWithinToleranceRatio: number;
+    meanAbsBgDelta: number;
+    meanAbsEventualBgDelta: number;
+    maxAbsEventualBgDelta: number;
+    maxAbsRateDelta: number;
+    maxAbsDurationDelta: number;
+    maxAbsUnitsDelta: number;
+    maxAbsVariableSensDelta: number;
+    firstOriginalDriftTime?: number;
+    emulatedDivergenceFrameCount: number;
+    firstEmulatedDivergenceTime?: number;
+    warnings: ReplayValidationWarning[];
+};
+
+export type ReplayValidationReport = {
+    fidelity: ReplayFidelity;
+    tolerances: BranchValidationTolerances;
+    missingEventClasses: ReplayEventClass[];
+    frames: ReplayValidationFrame[];
+    summary: ReplayValidationSummary;
+};
+
+export type ReplayBranchState = {
+    timelineIndex: number;
+    lastProcessedTime?: number;
+    activeTemp?: CurrentTemp;
+    treatmentStore: ReplayHistoryItem[];
+    appliedTreatments: ReplayTimelineTreatmentEntry[];
+    validation: BranchValidation[];
+    seed: ReplaySeed;
+    usedInferredEvents: number;
+    glucoseState: BranchGlucoseState;
+};
+
+export type InsulinSnapshot = {
+    iob: number;
+    activity: number;
+    bgi: number;
+}
+
+export type BgReplayState = {
+    emulatedBg: number;
+    bgOffset: number;
+    deltaBgi: number;
+    activityDelta: number;
+}
+
+export type EmulationBranch = DetermineBasalResultWithTime & {
+    insulin: InsulinSnapshot;
+    replayFidelity: ReplayFidelity;
+    validation?: BranchValidation;
+}
+
 export type EmulationResult = {
-    og:DetermineBasalResultWithTime;
-    emulated?:DetermineBasalResultWithTime&{activity:number,bgi:number};
+    og: EmulationBranch;
+    emulated?: EmulationBranch;
+    derived?: BgReplayState;
+    fidelity: ReplayFidelity;
 }
 
    //We don't want to override anything accidentally so we only override the values we expose for editing.

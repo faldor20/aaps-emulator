@@ -3,7 +3,7 @@ import { BarChart, LineChart, ScatterChart } from 'echarts/charts'
 import { GridComponent, TitleComponent, DatasetComponent, TooltipComponent, DataZoomComponent, AxisPointerComponent, LegendComponent, MarkPointComponent, GraphicComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-import type { GlucoseValue, DetermineBasalResult, DetermineBasalResultWithTime, BolusData, ChartData, EmulationResult } from './types.ts';
+import type { BolusData, ChartData, EmulationResult } from './types.ts';
 import type { ECMouseEvent } from './charts/events.ts';
 import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
 import { overriddenStep, results, steps } from './mainState';
@@ -15,7 +15,19 @@ let options: EChartsOption & { series?: SeriesOption[], dataset?: DatasetOption[
 
 let chartResultData = []
 
-const predictions: prediction.Predictions = {};
+type PredictionClickPoint = {
+    coord?: [string | number | Date, number];
+};
+
+type PredictionClickValue = {
+    time?: string | number | Date;
+};
+
+export type PredictionClickDetail = {
+    componentType?: ECMouseEvent['componentType'];
+    data?: unknown;
+    value?: unknown;
+};
 
 function makeLabelwithStalk(label: string, width: number, stalkLength: number) {
     const stalk = '|\n'.padStart(width/2-1,' ').repeat(stalkLength);
@@ -60,15 +72,75 @@ function setAdjustedSmbs(chart:EChartsType,results: readonly EmulationResult[]) 
         ]
     });
 }
+
+export function syncPredictionSelectionOverlay(
+    chart: EChartsType,
+    selection: prediction.PredictionSelectionState,
+    nextResults: readonly EmulationResult[],
+) {
+    if (selection.activeTimestamp === null) {
+        prediction.reconcilePredictionOverlays(chart, undefined);
+        return selection.activeTimestamp;
+    }
+
+    const comparison = prediction.getPredictionComparison(nextResults, new Date(selection.activeTimestamp));
+    if (!comparison) {
+        selection.activeTimestamp = null;
+    }
+
+    prediction.reconcilePredictionOverlays(chart, comparison);
+    return selection.activeTimestamp;
+}
+
+export function getPredictionClickTimestamp(detail: PredictionClickDetail) {
+    const markPointData = typeof detail.data === 'object' && detail.data !== null
+        ? detail.data as PredictionClickPoint
+        : undefined;
+    const rowValue = typeof detail.value === 'object' && detail.value !== null
+        ? detail.value as PredictionClickValue
+        : undefined;
+    const time = detail.componentType === 'markPoint'
+        ? markPointData?.coord?.[0]
+        : rowValue?.time;
+
+    if (typeof time !== 'string' && typeof time !== 'number' && !(time instanceof Date)) {
+        return null;
+    }
+
+    const timestamp = new Date(time).getTime();
+    return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+export function applyPredictionSelectionClick(
+    chart: EChartsType,
+    selection: prediction.PredictionSelectionState,
+    nextResults: readonly EmulationResult[],
+    detail: PredictionClickDetail,
+) {
+    const timestamp = getPredictionClickTimestamp(detail);
+    if (timestamp === null) {
+        return selection.activeTimestamp;
+    }
+
+    prediction.togglePredictionSelection(selection, timestamp);
+    return syncPredictionSelectionOverlay(chart, selection, nextResults);
+}
+
 export function main_chart(chartData: ChartData) {
 
     const options_ret = main_chart_options(chartData);
     const { chart } = chartData;
+    let latestResults: readonly EmulationResult[] = chartData.results;
+    const predictionSelection: prediction.PredictionSelectionState = {
+        activeTimestamp: null,
+    };
+
     results.listen((results:readonly EmulationResult[]) => {
+        latestResults = results;
         const dataset = resultDataSource(results);
         chart.setOption({ dataset: [dataset] });
-        prediction.updatePredictions(predictions, chart, results.map(r=>r.emulated??r.og), new Date());
-      
+        syncPredictionSelectionOverlay(chart, predictionSelection, results);
+
         setAdjustedSmbs(chart,results);
     });
     return {
@@ -77,26 +149,7 @@ export function main_chart(chartData: ChartData) {
         onclick: ({ detail }: CustomEvent<ECMouseEvent>) => {
             if (chart) {
                 console.log("onclick", detail);
-                let time=null;
-                if (detail?.componentType==="markPoint"){
-                    //@ts-ignore
-                    time=detail?.data?.coord[0];
-                }
-                else{
-                    //@ts-ignore
-                    time=detail?.value?.time;
-                }
-                if (time){
-                //@ts-ignore
-                const date = new Date(time);
-                const dateunix = date.getTime();
-                if (predictions[dateunix]) {
-                    prediction.removePrediction(predictions, chart, dateunix);
-                }
-                else {
-                    prediction.setPrediction(predictions, chart, chartData.results.map(r=>r.emulated??r.og), date);
-                }
-            }
+                applyPredictionSelectionClick(chart, predictionSelection, latestResults, detail);
             }
 
         }
@@ -105,11 +158,24 @@ export function main_chart(chartData: ChartData) {
 
 
 export function resultDataSource(results: readonly EmulationResult[]): DatasetOption {
-    chartResultData = results.map(r => ({ time: r.og.currentTime.toISOString(), bg: r.og.bg, iob: r.og.IOB, emulated_iob: r.emulated?.IOB, activity:r.emulated?.activity, target: r.og.targetBG, variable_sens: r.og.variable_sens, reason: r.og.reason, eventualBG: r.og.eventualBG }));
+    chartResultData = results.map((r) => ({
+        time: r.og.currentTime.toISOString(),
+        bg: r.og.bg,
+        emulated_bg: r.derived?.emulatedBg,
+        iob: r.og.insulin.iob,
+        emulated_iob: r.emulated?.insulin.iob,
+        og_activity: r.og.insulin.activity,
+        emulated_activity: r.emulated?.insulin.activity,
+        activity_delta: r.derived?.activityDelta,
+        target: r.og.targetBG,
+        eventualBG: r.og.eventualBG,
+        emulated_eventualBG: r.emulated?.eventualBG,
+        bg_offset: r.derived?.bgOffset,
+    }));
 
     return {
 
-        dimensions: ['time', { name: 'bg', type: 'number' }, { name: 'iob', type: 'number' }, { name: 'emulated_iob', type: 'number' }, { name: 'activity', type: 'number' },{ name: 'target', type: 'number' }, { name: 'variable_sens', type: 'number' }, { name: 'eventualBG', type: 'number' }],
+        dimensions: ['time', { name: 'bg', type: 'number' }, { name: 'emulated_bg', type: 'number' }, { name: 'iob', type: 'number' }, { name: 'emulated_iob', type: 'number' }, { name: 'og_activity', type: 'number' }, { name: 'emulated_activity', type: 'number' }, { name: 'activity_delta', type: 'number' },{ name: 'target', type: 'number' }, { name: 'eventualBG', type: 'number' }, { name: 'emulated_eventualBG', type: 'number' }, { name: 'bg_offset', type: 'number' }],
         source: chartResultData,
         id: "result-data",
 
@@ -129,9 +195,8 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
     let max_iob= 0; 
     // biome-ignore lint/complexity/noForEach: <explanation>
     results.forEach(v=>{
-        const  result=v.emulated ?? v.og;
-        max_bg = (result).bg > max_bg ? (result).bg : max_bg;
-        max_iob = (result).IOB > max_iob ? (result).IOB : max_iob ;
+        max_bg = Math.max(max_bg, v.og.bg, v.og.eventualBG, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
+        max_iob = Math.max(max_iob, v.og.insulin.iob, v.emulated?.insulin.iob ?? 0);
     } );
 
     chart.on('finished', () => window.dispatchEvent(new Event('echarts.finished')));
@@ -238,14 +303,22 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 type: 'cross',
 
             },
+            valueFormatter: function (value) {
+                if (Array.isArray(value)) {
+                    return value.join(', ');
+                }
+                return `${value ?? ''}`;
+            },
 
         },
-        legend: {},
+        legend: {
+            type: 'scroll',
+        },
 
 
         series: [
             {
-                name: 'BG',
+                name: 'Observed BG',
                 type: 'line',
                 color: 'green',
                 encode: {
@@ -257,7 +330,22 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 id: "bg-data",
             },
             {
-                name: 'Eventual BG',
+                name: 'Emulated BG',
+                type: 'line',
+                color: '#0f766e',
+                encode: {
+                    x: 'time',
+                    y: 'emulated_bg',
+                },
+                symbolSize: 10,
+                datasetId: 'result-data',
+                id: 'emulated-bg-data',
+                lineStyle: {
+                    type: 'dashed'
+                }
+            },
+            {
+                name: 'Original Eventual BG',
                 type: 'scatter',
                 color: 'orange',
                 symbol: 'diamond',
@@ -271,7 +359,20 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 id: "eventualbg-data",
             },
             {
-                name: 'IOB',
+                name: 'Emulated Eventual BG',
+                type: 'scatter',
+                color: '#d97706',
+                symbol: 'diamond',
+                encode: {
+                    x: 'time',
+                    y: 'emulated_eventualBG',
+                },
+                symbolSize: 12,
+                datasetId: 'result-data',
+                id: 'emulated-eventualbg-data',
+            },
+            {
+                name: 'Original IOB',
                 id: "iob-data",
                 type: 'line',
                 color: 'blue',
@@ -301,16 +402,30 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                     type: 'dotted'
                 }
             },
-            {name:"Insulin activity",
+            {name:"Original activity",
             type:'line',
             symbol:'none',
-            color:'orange',
+            color:'#f59e0b',
             encode:{
                 x:'time',
-                y:'activity',
+                y:'og_activity',
             },
             yAxisId:'activity',
             datasetId:"result-data",
+            },
+            {name:"Emulated activity",
+            type:'line',
+            symbol:'none',
+            color:'#ea580c',
+            encode:{
+                x:'time',
+                y:'emulated_activity',
+            },
+            yAxisId:'activity',
+            datasetId:"result-data",
+            lineStyle: {
+                type: 'dashed'
+            }
             },
             {
                 name: 'Target',
