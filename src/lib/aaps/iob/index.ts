@@ -14,7 +14,9 @@ type Inputs = {
  * History must be in reverse chronological order or it will not work
  */
 export function generate(inputs:Inputs, currentIOBOnly:boolean, treatments:any=null){
-    if (treatments!==undefined&&treatments.length===0){
+    // Use != null (loose equality) to guard against both null and undefined,
+    // so that a null treatments arg correctly falls through to the history path below.
+    if (treatments != null && treatments.length===0){
         throw new Error("treatments is empty, that would cause the calculation to always just return 0");
     }
     if (!treatments) {
