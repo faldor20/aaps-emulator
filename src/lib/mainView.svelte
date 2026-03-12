@@ -15,8 +15,8 @@
     let onclick: ( event: CustomEvent<ECMouseEvent>) => void;
     let myChart: EChartsType|undefined=$state(undefined);
 
-    let showDataEditor= nano.computed([overriddenStep,profileOverrideConfig],
-    (overriddenStep,profileOverrideConfig)=>overriddenStep&&profileOverrideConfig!==undefined);
+    let showDataEditor= nano.computed([overriddenStep],
+    (overriddenStep)=>overriddenStep !== undefined);
   
     onMount(async () => {
       
@@ -25,8 +25,8 @@
   </script>
 
   
-  <div class="main-view">
-    <div class="chart">
+  <div class="w-full h-full min-h-[90vh] flex flex-col xl:flex-row gap-4">
+    <div class="flex-1 xl:w-3/4 min-h-[60vh] xl:min-h-full bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative">
     <Chart 
       
       bind:chart={myChart}  
@@ -35,7 +35,7 @@
         //TODO: fix this
         //@ts-ignore
         myChart=inited;
-        let opts=main_chart({ results: results.get(), bolusData: bolusData.get(), chart: myChart, is_mg_dl: is_mg_dl.get() });
+        let opts=main_chart({ results: results.get(), bolusData: bolusData.get(), chart: inited, is_mg_dl: is_mg_dl.get() });
         chartOptions=opts.options;
         onclick=opts.onclick;
         inited.setOption(opts.options);
@@ -47,29 +47,12 @@
       on:mousedown={(event) => console.log("mousedown:", event)}
     />
     </div>
-    {#if showDataEditor && $overriddenStep}
-      <DataEditor profile={($overriddenStep).profile} onDataSaved={(profile)=>{
-        console.log("altered profile saved",profile);
-        profileOverrideConfig.set(profile);
-      }} />
+    {#if $showDataEditor && $overriddenStep}
+      <div class="w-full xl:w-[400px] xl:shrink-0 bg-white rounded-xl shadow-sm border border-slate-200 p-4 overflow-y-auto max-h-[90vh]">
+        <DataEditor profile={($overriddenStep).profile} onDataSaved={(profile)=>{
+          console.log("altered profile saved",profile);
+          profileOverrideConfig.set(profile);
+        }} />
+      </div>
     {/if}
   </div>
-
-<style>
-  .main-view {
-
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-    flex-direction: row;
-    flex-wrap: wrap;
-    display: flex;
-  }
-  .chart{
-    flex:1;
-    min-width: 75%;
-    max-width: 100%;
-    min-height: 90%;
-
-  }
-</style>

@@ -71,7 +71,7 @@ function createPredictionData({ iobData, ztData, uamData, autoISF_msg, startTime
 
         series: [
             {
-                name: 'IOB Prediction',
+                name: 'IOB BG Prediction',
                 id: dateUnix + "-pred-iob",
                 datasetId: dateUnix + "-pred-iob",
 
