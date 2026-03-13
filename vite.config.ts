@@ -4,7 +4,12 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
+	server: {
+		fs: {
+			allow: [new URL('./packages/aaps-calc-engine', import.meta.url).pathname]
+		}
+	},
 	test: {
-		exclude: ['**/.direnv/**', '**/.devenv/**']
+		exclude: ['**/.direnv/**', '**/.devenv/**', '**/node_modules/**']
 	}
 });

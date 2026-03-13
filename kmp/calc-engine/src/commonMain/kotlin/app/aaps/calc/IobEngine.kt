@@ -6,6 +6,8 @@ import kotlin.math.min
 
 object IobEngine {
 
+    private const val DEFAULT_HALF_BASAL_EXERCISE_TARGET = 160.0
+
     fun calculate(input: IobInput, atTime: Double = input.now): IobResult {
         val insulinConfig = resolveInsulinConfig(input.profile)
         val bolusIob = calculateBolusIob(input, atTime, insulinConfig).round()
@@ -13,26 +15,30 @@ object IobEngine {
         val basalIobWithZeroTemp = basalIob.copyWithoutZeroTemp()
         val futureZeroTemp = IobTempBasal(
             timestamp = input.now + 60_000.0,
-            duration = 240.0 * 60_000.0,
+            duration = zeroTempDurationMs(input.now, atTime),
             rate = 0.0,
             isAbsolute = true,
             type = "NORMAL",
             isValid = true
         )
-        val zeroTempBranch = if (input.includeZeroTemp && futureZeroTemp.timestamp < atTime) {
-            basalIobWithZeroTemp.plus(
-                calculateTempBasalIob(
-                    tempBasal = futureZeroTemp,
-                    atTime = atTime,
-                    profile = input.profile,
-                    insulinConfig = insulinConfig,
-                    autosens = input.autosens,
-                    exerciseMode = input.exerciseMode,
-                    halfBasalExerciseTarget = input.halfBasalExerciseTarget,
-                    isTempTarget = input.isTempTarget
+        val zeroTempBranch = if (input.includeZeroTemp) {
+            val zeroTempBasalIob = if (futureZeroTemp.timestamp < atTime) {
+                basalIobWithZeroTemp.plus(
+                    calculateTempBasalIob(
+                        tempBasal = futureZeroTemp,
+                        atTime = atTime,
+                        profile = input.profile,
+                        insulinConfig = insulinConfig,
+                        autosens = input.autosens,
+                        exerciseMode = input.exerciseMode,
+                        halfBasalExerciseTarget = input.halfBasalExerciseTarget,
+                        isTempTarget = input.isTempTarget
+                    )
                 )
-            )
-            combine(bolusIob, basalIobWithZeroTemp).round()
+            } else {
+                basalIobWithZeroTemp
+            }
+            combine(bolusIob, zeroTempBasalIob).round()
         } else {
             null
         }
@@ -333,15 +339,32 @@ object IobEngine {
         halfBasalExerciseTarget: Double,
         isTempTarget: Boolean
     ): Double {
-        if (autosens == null) return 1.0
-        var ratio = autosens.ratio
         val normalTarget = 100.0
-        if (exerciseMode && isTempTarget && profile.targetBg >= normalTarget + 5.0) {
-            val mgdlHalfBasalTarget = halfBasalExerciseTarget * if (profile.outUnits == "mmol/L") 18.0 else 1.0
+        val targetBg = profile.targetBg
+        val exerciseModeActive = (exerciseMode || profile.highTempTargetRaisesSensitivity) && isTempTarget && targetBg > normalTarget
+        val resistanceModeActive = profile.lowTempTargetLowersSensitivity && isTempTarget && targetBg < normalTarget
+        if (exerciseModeActive || resistanceModeActive) {
+            val normalizedHalfBasalTarget = normalizeHalfBasalExerciseTarget(halfBasalExerciseTarget)
+            val mgdlHalfBasalTarget = normalizedHalfBasalTarget * if (profile.outUnits == "mmol/L") 18.0 else 1.0
+            val resistanceMax = min(1.5, profile.autosensMax)
             val c = mgdlHalfBasalTarget - normalTarget
-            ratio = c / (c + profile.targetBg - normalTarget)
+            if (c * (c + targetBg - normalTarget) <= 0.0) {
+                return resistanceMax
+            }
+
+            return jsRound(min(c / (c + targetBg - normalTarget), resistanceMax), 2)
         }
-        return ratio
+
+        return autosens?.ratio ?: 1.0
+    }
+
+    private fun normalizeHalfBasalExerciseTarget(value: Double): Double {
+        return if (value > 0.0) value else DEFAULT_HALF_BASAL_EXERCISE_TARGET
+    }
+
+    private fun zeroTempDurationMs(now: Double, atTime: Double): Double {
+        val remainingMinutes = ((atTime - now) / 60_000.0) + 5.0
+        return max(5.0, remainingMinutes) * 60_000.0
     }
 
     private fun getPassedDurationToTimeInMinutes(start: Double, end: Double, time: Double): Int {

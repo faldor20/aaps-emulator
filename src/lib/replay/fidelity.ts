@@ -26,7 +26,7 @@ export function classifyReplayFidelity(input: ReplayFidelityInput): ReplayFideli
 
     if (input.basalProfileState !== 'complete') {
         reasons.push('basal profile coverage is incomplete or missing');
-        codes.push('missing_basalprofile');
+        codes.push('missing_basal_profile');
     }
 
     if (input.currentTempState === 'partial' && !input.currentTempHasSafeAnchor) {
@@ -65,30 +65,4 @@ export function classifyReplayFidelity(input: ReplayFidelityInput): ReplayFideli
     const dedupedReasons = [...new Set(reasons)];
     const level = dedupedReasons.length === 0 ? 'exact' : 'approximate';
     return { level, reasons: dedupedReasons, codes: dedupedCodes, coverage: input };
-}
-
-export function emptyReplayCoverage(): ReplayFidelityCoverage {
-    return {
-        schemaVersion: 1,
-        schemaVersionsSeen: [],
-        frameCount: 0,
-        replaySeedRecordCount: 0,
-        importedSeedHistoryCount: 0,
-        importedSeedHistory24Count: 0,
-        topLevelEventCount: 0,
-        canonicalEventCount: 0,
-        keptEventCount: 0,
-        duplicateEventCount: 0,
-        droppedEventCount: 0,
-        invalidTimestampCount: 0,
-        hasReplaySeedCurrentTemp: false,
-        currentTempState: 'unknown',
-        currentTempHasSafeAnchor: true,
-        hasReplaySeedBasalProfile: false,
-        basalProfileState: 'unknown',
-        seedHistoryState: 'unknown',
-        history24State: 'unknown',
-        tempBasalEventCount: 0,
-        bolusEventCount: 0,
-    };
 }

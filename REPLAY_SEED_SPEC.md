@@ -47,6 +47,34 @@ Today the importer directly understands:
 - `currentTemp`
 - `basalprofile`
 
+## Frozen Runtime Contract
+
+The runtime replay path is now frozen around one builder: `src/lib/replay/runtimeContract.ts`.
+
+- `buildReplayRuntimeContract(parsedLog)` is the sole authority for runtime replay eligibility.
+- Runtime modes are:
+  - `exact_replay_supported`
+  - `validation_only_unsupported`
+- Stable unsupported reason codes are:
+  - `unsupported_schema_version`
+  - `missing_replay_seed`
+  - `missing_seed_history`
+  - `missing_seed_history24`
+  - `missing_seed_current_temp`
+  - `missing_seed_basalprofile`
+  - `seed_event_conflict`
+  - `seed_contract_invalid`
+- Runtime replay uses only imported canonical events plus imported v2 replay seed state.
+- Logged determine-basal outputs are validation-only and never generate runtime insulin events.
+
+## Schema Sufficiency Decision
+
+For the frozen runtime contract implemented in this repo, the decision is `current_v2_seed_sufficient`.
+
+- If a v2 log contains the required imported seed fields, runtime replay may execute.
+- If any required seed field is absent or invalid, runtime replay must not execute.
+- The correct behavior for insufficient logs is explicit `validation_only_unsupported`, not degraded replay.
+
 This document intentionally specifies more than that, because the replay roadmap already expects more replayable state.
 
 ## Replay Segment Model

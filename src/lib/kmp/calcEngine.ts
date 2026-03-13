@@ -1,6 +1,6 @@
 import * as calc from "@aaps/calc-engine";
 
-import type { AutoSensData, DetermineBasalData, IobData, IobDataValue, InsulinConfig, ReplayHistoryItem } from "../types";
+import type { AutoSensData, DetermineBasalData, IobData, InsulinConfig, ReplayHistoryItem } from "../types";
 import { normalizeBgUnits } from '../units';
 
 type AutoIsfOverlayResult = import("@aaps/calc-engine").AutoIsfOverlayResult;
@@ -101,11 +101,16 @@ type SimpleTreatment = {
 
 type IobProfile = InsulinConfig & {
   basalprofile: { minutes: number; rate: number }[];
+  min_bg?: number;
+  max_bg?: number;
   target_bg?: number;
   out_units?: string;
+  autosens_max?: number;
   exercise_mode?: boolean;
   half_basal_exercise_target?: number;
   temptargetSet?: boolean;
+  high_temptarget_raises_sensitivity?: boolean;
+  low_temptarget_lowers_sensitivity?: boolean;
 };
 
 type IobComputationOptions = {
@@ -156,20 +161,32 @@ function buildBasalProfileEntries(profile: IobProfile) {
 }
 
 function buildIobProfile(profile: IobProfile, now: number) {
-  return new engine.IobProfile(
+  const targetBg = profile.min_bg !== undefined && profile.max_bg !== undefined
+    ? (profile.min_bg + profile.max_bg) / 2
+    : (profile.target_bg ?? 100);
+  const IobProfileCtor = engine.IobProfile as unknown as new (...args: any[]) => InstanceType<typeof engine.IobProfile>;
+
+  return new IobProfileCtor(
     profile.dia,
     buildBasalProfileEntries(profile),
     profile.curve,
     profile.insulinPeakTime,
     profile.useCustomPeakTime,
     new Date(now).getTimezoneOffset() * -1,
-    profile.target_bg ?? 100,
+    targetBg,
     normalizeBgUnits(profile.out_units),
+    Number(profile.autosens_max ?? 1.2),
+    Boolean(profile.high_temptarget_raises_sensitivity),
+    Boolean(profile.low_temptarget_lowers_sensitivity),
   );
 }
 
 function buildIobAutosens(autosens?: AutoSensData) {
   return autosens ? new engine.IobAutosens(autosens.ratio) : undefined;
+}
+
+function normalizeHalfBasalExerciseTarget(value: number | undefined) {
+  return value && value > 0 ? value : 160;
 }
 
 function hasNumericAmount(entry: ReplayHistoryItem | SimpleTreatment): entry is ReplayHistoryItem | (SimpleTreatment & { insulin?: number; amount?: number }) {
@@ -238,7 +255,7 @@ function buildIobInput(
     [],
     buildIobAutosens(options.autosens),
     Boolean(profile.exercise_mode),
-    Number(profile.half_basal_exercise_target ?? 160),
+    normalizeHalfBasalExerciseTarget(profile.half_basal_exercise_target),
     Boolean(profile.temptargetSet),
     false,
     2,
@@ -261,7 +278,7 @@ function buildIobArrayInput(
     [],
     buildIobAutosens(options.autosens),
     Boolean(profile.exercise_mode),
-    Number(profile.half_basal_exercise_target ?? 160),
+    normalizeHalfBasalExerciseTarget(profile.half_basal_exercise_target),
     Boolean(profile.temptargetSet),
     false,
     2,
@@ -270,77 +287,6 @@ function buildIobArrayInput(
     options.currentIOBOnly ? 5 : 240,
     5,
   );
-}
-
-function applyLegacyReplayFields(result: IobData, tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>): IobData {
-  if (result.length === 0) {
-    return result;
-  }
-
-  const latestTemp = tempBasals.reduce<{ date: number; duration: number; rate: number } | undefined>((latest, tempBasal) => {
-    const next = {
-      date: tempBasal.timestamp,
-      duration: tempBasal.duration / 60_000,
-      rate: tempBasal.rate,
-    };
-
-    if (!latest || next.date > latest.date) {
-      return next;
-    }
-
-    return latest;
-  }, undefined);
-
-  const head: IobDataValue = {
-    ...result[0],
-    lastTemp: latestTemp,
-  };
-
-  return [head, ...result.slice(1)];
-}
-
-function calculateLegacyZeroTempBranch(
-  now: number,
-  profile: IobProfile,
-  boluses: Array<InstanceType<typeof engine.IobBolus>>,
-  autosens: AutoSensData | undefined,
-  currentIOBOnly: boolean,
-) {
-  const zeroTempStart = now + 60_000;
-  const zeroTempDurationMinutes = currentIOBOnly ? 5 : 240;
-  const zeroTempBasal = new engine.IobTempBasal(
-    zeroTempStart,
-    zeroTempDurationMinutes * 60 * 1000,
-    0,
-    true,
-    'NORMAL',
-    true,
-  );
-
-  const result = engine.calculateIobArray(
-    buildIobArrayInput(now, profile, boluses, [zeroTempBasal], {
-      autosens,
-      includeZeroTemp: false,
-      currentIOBOnly,
-    })
-  ) as unknown as RawIobLike[];
-
-  return {
-    result: result.map(mapIobValue),
-    zeroTempBasal,
-  };
-}
-
-function mergeZeroTempBranch(primary: IobData, zeroTempBranch: IobData): IobData {
-  return primary.map((item, index) => ({
-    ...item,
-    iobWithZeroTemp: zeroTempBranch[index]
-      ? {
-          ...zeroTempBranch[index],
-          iobWithZeroTemp: undefined,
-        }
-      : item.iobWithZeroTemp,
-  }));
 }
 
 function collectCanonicalIobInputs(history: ReplayHistoryItem[]) {
@@ -532,15 +478,12 @@ export function calculateIobArray(clock: Date | string | number, profile: IobPro
     .map((treatment) => toIobTempBasal(treatment))
     .filter((value): value is InstanceType<typeof engine.IobTempBasal> => value !== undefined);
 
-  const result = (engine.calculateIobArray(
+  return (engine.calculateIobArray(
     buildIobArrayInput(now, profile, boluses, tempBasals, {
-      includeZeroTemp: false,
+      includeZeroTemp: true,
       currentIOBOnly,
     })
   ) as unknown as RawIobLike[]).map(mapIobValue);
-  const zeroTempBranch = calculateLegacyZeroTempBranch(now, profile, boluses, undefined, currentIOBOnly);
-
-  return applyLegacyReplayFields(mergeZeroTempBranch(result, zeroTempBranch.result), tempBasals);
 }
 
 export function calculateCanonicalReplayIob(
@@ -552,14 +495,11 @@ export function calculateCanonicalReplayIob(
 ): IobData {
   const now = toTimestamp(clock);
   const { boluses, tempBasals } = collectCanonicalIobInputs(history);
-  const result = (engine.calculateIobArray(
+  return (engine.calculateIobArray(
     buildIobArrayInput(now, profile, boluses, tempBasals, {
       autosens,
-      includeZeroTemp: false,
+      includeZeroTemp: true,
       currentIOBOnly,
     })
   ) as unknown as RawIobLike[]).map(mapIobValue);
-  const zeroTempBranch = calculateLegacyZeroTempBranch(now, profile, boluses, autosens, currentIOBOnly);
-
-  return applyLegacyReplayFields(mergeZeroTempBranch(result, zeroTempBranch.result), tempBasals);
 }

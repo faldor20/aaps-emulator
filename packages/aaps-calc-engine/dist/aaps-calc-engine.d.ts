@@ -254,7 +254,7 @@ export declare class BasalProfileEntry {
     equals(other: Nullable<any>): boolean;
 }
 export declare class IobProfile {
-    constructor(dia: number, basalProfile: Array<BasalProfileEntry>, insulinModel?: string, insulinPeakTime?: number, useCustomPeakTime?: boolean, timezoneOffsetMinutes?: number, targetBg?: number, outUnits?: string);
+    constructor(dia: number, basalProfile: Array<BasalProfileEntry>, insulinModel?: string, insulinPeakTime?: number, useCustomPeakTime?: boolean, timezoneOffsetMinutes?: number, targetBg?: number, outUnits?: string, autosensMax?: number, highTempTargetRaisesSensitivity?: boolean, lowTempTargetLowersSensitivity?: boolean);
     get dia(): number;
     get basalProfile(): Array<BasalProfileEntry>;
     get insulinModel(): string;
@@ -263,7 +263,10 @@ export declare class IobProfile {
     get timezoneOffsetMinutes(): number;
     get targetBg(): number;
     get outUnits(): string;
-    copy(dia?: number, basalProfile?: Array<BasalProfileEntry>, insulinModel?: string, insulinPeakTime?: number, useCustomPeakTime?: boolean, timezoneOffsetMinutes?: number, targetBg?: number, outUnits?: string): IobProfile;
+    get autosensMax(): number;
+    get highTempTargetRaisesSensitivity(): boolean;
+    get lowTempTargetLowersSensitivity(): boolean;
+    copy(dia?: number, basalProfile?: Array<BasalProfileEntry>, insulinModel?: string, insulinPeakTime?: number, useCustomPeakTime?: boolean, timezoneOffsetMinutes?: number, targetBg?: number, outUnits?: string, autosensMax?: number, highTempTargetRaisesSensitivity?: boolean, lowTempTargetLowersSensitivity?: boolean): IobProfile;
     toString(): string;
     hashCode(): number;
     equals(other: Nullable<any>): boolean;

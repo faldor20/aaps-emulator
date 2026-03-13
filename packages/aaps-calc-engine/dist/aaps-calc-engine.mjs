@@ -4508,16 +4508,35 @@ function basalRateAt($this, profile, timestamp) {
   return selected;
 }
 function autosensAdjustedRatio($this, profile, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget) {
-  if (autosens == null)
-    return 1.0;
-  var ratio = autosens.ratio;
   var normalTarget = 100.0;
-  if (exerciseMode && isTempTarget && profile.targetBg >= normalTarget + 5.0) {
-    var mgdlHalfBasalTarget = halfBasalExerciseTarget * (profile.outUnits === 'mmol/L' ? 18.0 : 1.0);
+  var targetBg = profile.targetBg;
+  var exerciseModeActive = (exerciseMode || profile.highTempTargetRaisesSensitivity) && isTempTarget && targetBg > normalTarget;
+  var resistanceModeActive = profile.lowTempTargetLowersSensitivity && isTempTarget && targetBg < normalTarget;
+  if (exerciseModeActive || resistanceModeActive) {
+    var normalizedHalfBasalTarget = normalizeHalfBasalExerciseTarget($this, halfBasalExerciseTarget);
+    var mgdlHalfBasalTarget = normalizedHalfBasalTarget * (profile.outUnits === 'mmol/L' ? 18.0 : 1.0);
+    // Inline function 'kotlin.math.min' call
+    var b = profile.autosensMax;
+    var resistanceMax = Math.min(1.5, b);
     var c = mgdlHalfBasalTarget - normalTarget;
-    ratio = c / (c + profile.targetBg - normalTarget);
+    if (c * (c + targetBg - normalTarget) <= 0.0) {
+      return resistanceMax;
+    }
+    // Inline function 'kotlin.math.min' call
+    var a = c / (c + targetBg - normalTarget);
+    var tmp$ret$1 = Math.min(a, resistanceMax);
+    return jsRound_0(tmp$ret$1, 2);
   }
-  return ratio;
+  var tmp1_elvis_lhs = autosens == null ? null : autosens.ratio;
+  return tmp1_elvis_lhs == null ? 1.0 : tmp1_elvis_lhs;
+}
+function normalizeHalfBasalExerciseTarget($this, value) {
+  return value > 0.0 ? value : 160.0;
+}
+function zeroTempDurationMs($this, now, atTime) {
+  var remainingMinutes = (atTime - now) / 60000.0 + 5.0;
+  // Inline function 'kotlin.math.max' call
+  return Math.max(5.0, remainingMinutes) * 60000.0;
 }
 function getPassedDurationToTimeInMinutes($this, start, end, time) {
   // Inline function 'kotlin.math.min' call
@@ -4525,28 +4544,35 @@ function getPassedDurationToTimeInMinutes($this, start, end, time) {
   return numberToInt(round((tmp$ret$0 - start) / 60.0 / 1000.0));
 }
 function IobEngine() {
+  this.ki_1 = 160.0;
 }
-protoOf(IobEngine).ki = function (input, atTime) {
+protoOf(IobEngine).li = function (input, atTime) {
   var insulinConfig = resolveInsulinConfig(input.profile);
   var bolusIob = round_0(calculateBolusIob(this, input, atTime, insulinConfig), this);
   var basalIob = round_0(calculateBasalIob(this, input, atTime, insulinConfig), this);
   var basalIobWithZeroTemp = copyWithoutZeroTemp(basalIob, this);
-  var futureZeroTemp = new IobTempBasal(input.now + 60000.0, 240.0 * 60000.0, 0.0, true, 'NORMAL', true);
+  var futureZeroTemp = new IobTempBasal(input.now + 60000.0, zeroTempDurationMs(this, input.now, atTime), 0.0, true, 'NORMAL', true);
   var tmp;
-  if (input.includeZeroTemp && futureZeroTemp.timestamp < atTime) {
-    plus(basalIobWithZeroTemp, this, calculateTempBasalIob(this, futureZeroTemp, atTime, input.profile, insulinConfig, input.autosens, input.exerciseMode, input.halfBasalExerciseTarget, input.isTempTarget));
-    tmp = round_0(combine(this, bolusIob, basalIobWithZeroTemp), this);
+  if (input.includeZeroTemp) {
+    var tmp_0;
+    if (futureZeroTemp.timestamp < atTime) {
+      tmp_0 = plus(basalIobWithZeroTemp, this, calculateTempBasalIob(this, futureZeroTemp, atTime, input.profile, insulinConfig, input.autosens, input.exerciseMode, input.halfBasalExerciseTarget, input.isTempTarget));
+    } else {
+      tmp_0 = basalIobWithZeroTemp;
+    }
+    var zeroTempBasalIob = tmp_0;
+    tmp = round_0(combine(this, bolusIob, zeroTempBasalIob), this);
   } else {
     tmp = null;
   }
   var zeroTempBranch = tmp;
   return round_0(combine(this, bolusIob, basalIob.copy(VOID, VOID, VOID, VOID, VOID, VOID, VOID, VOID, zeroTempBranch)), this);
 };
-protoOf(IobEngine).li = function (input, atTime, $super) {
+protoOf(IobEngine).mi = function (input, atTime, $super) {
   atTime = atTime === VOID ? input.now : atTime;
-  return $super === VOID ? this.ki(input, atTime) : $super.ki.call(this, input, atTime);
+  return $super === VOID ? this.li(input, atTime) : $super.li.call(this, input, atTime);
 };
-protoOf(IobEngine).mi = function (input) {
+protoOf(IobEngine).ni = function (input) {
   // Inline function 'kotlin.math.max' call
   var b = input.horizonMinutes / input.stepMinutes | 0;
   var count = Math.max(1, b);
@@ -4557,7 +4583,7 @@ protoOf(IobEngine).mi = function (input) {
   while (tmp < count) {
     var tmp_1 = tmp;
     var atTime = input.startTime + imul(tmp_1, input.stepMinutes) * 60000.0;
-    tmp_0[tmp_1] = IobEngine_instance.ki(baseInput, atTime);
+    tmp_0[tmp_1] = IobEngine_instance.li(baseInput, atTime);
     tmp = tmp + 1 | 0;
   }
   return tmp_0;
@@ -4570,7 +4596,7 @@ function BasalProfileEntry(minutes, rate) {
   this.minutes = minutes;
   this.rate = rate;
 }
-protoOf(BasalProfileEntry).ni = function () {
+protoOf(BasalProfileEntry).oi = function () {
   return this.minutes;
 };
 protoOf(BasalProfileEntry).we = function () {
@@ -4582,13 +4608,13 @@ protoOf(BasalProfileEntry).j6 = function () {
 protoOf(BasalProfileEntry).k6 = function () {
   return this.rate;
 };
-protoOf(BasalProfileEntry).oi = function (minutes, rate) {
+protoOf(BasalProfileEntry).pi = function (minutes, rate) {
   return new BasalProfileEntry(minutes, rate);
 };
 protoOf(BasalProfileEntry).copy = function (minutes, rate, $super) {
   minutes = minutes === VOID ? this.minutes : minutes;
   rate = rate === VOID ? this.rate : rate;
-  return this.oi(minutes, rate);
+  return this.pi(minutes, rate);
 };
 protoOf(BasalProfileEntry).toString = function () {
   return 'BasalProfileEntry(minutes=' + this.minutes + ', rate=' + this.rate + ')';
@@ -4610,13 +4636,16 @@ protoOf(BasalProfileEntry).equals = function (other) {
     return false;
   return true;
 };
-function IobProfile(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits) {
+function IobProfile(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, autosensMax, highTempTargetRaisesSensitivity, lowTempTargetLowersSensitivity) {
   insulinModel = insulinModel === VOID ? 'rapid-acting' : insulinModel;
   insulinPeakTime = insulinPeakTime === VOID ? 0 : insulinPeakTime;
   useCustomPeakTime = useCustomPeakTime === VOID ? false : useCustomPeakTime;
   timezoneOffsetMinutes = timezoneOffsetMinutes === VOID ? 0 : timezoneOffsetMinutes;
   targetBg = targetBg === VOID ? 100.0 : targetBg;
   outUnits = outUnits === VOID ? 'mg/dL' : outUnits;
+  autosensMax = autosensMax === VOID ? 1.2 : autosensMax;
+  highTempTargetRaisesSensitivity = highTempTargetRaisesSensitivity === VOID ? false : highTempTargetRaisesSensitivity;
+  lowTempTargetLowersSensitivity = lowTempTargetLowersSensitivity === VOID ? false : lowTempTargetLowersSensitivity;
   this.dia = dia;
   this.basalProfile = basalProfile;
   this.insulinModel = insulinModel;
@@ -4625,11 +4654,14 @@ function IobProfile(dia, basalProfile, insulinModel, insulinPeakTime, useCustomP
   this.timezoneOffsetMinutes = timezoneOffsetMinutes;
   this.targetBg = targetBg;
   this.outUnits = outUnits;
+  this.autosensMax = autosensMax;
+  this.highTempTargetRaisesSensitivity = highTempTargetRaisesSensitivity;
+  this.lowTempTargetLowersSensitivity = lowTempTargetLowersSensitivity;
 }
 protoOf(IobProfile).kb = function () {
   return this.dia;
 };
-protoOf(IobProfile).pi = function () {
+protoOf(IobProfile).qi = function () {
   return this.basalProfile;
 };
 protoOf(IobProfile).lb = function () {
@@ -4641,14 +4673,23 @@ protoOf(IobProfile).mb = function () {
 protoOf(IobProfile).nb = function () {
   return this.useCustomPeakTime;
 };
-protoOf(IobProfile).qi = function () {
+protoOf(IobProfile).ri = function () {
   return this.timezoneOffsetMinutes;
 };
-protoOf(IobProfile).ri = function () {
+protoOf(IobProfile).si = function () {
   return this.targetBg;
 };
-protoOf(IobProfile).si = function () {
+protoOf(IobProfile).ti = function () {
   return this.outUnits;
+};
+protoOf(IobProfile).ui = function () {
+  return this.autosensMax;
+};
+protoOf(IobProfile).vi = function () {
+  return this.highTempTargetRaisesSensitivity;
+};
+protoOf(IobProfile).wi = function () {
+  return this.lowTempTargetLowersSensitivity;
 };
 protoOf(IobProfile).j6 = function () {
   return this.dia;
@@ -4674,10 +4715,19 @@ protoOf(IobProfile).sb = function () {
 protoOf(IobProfile).tb = function () {
   return this.outUnits;
 };
-protoOf(IobProfile).ti = function (dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits) {
-  return new IobProfile(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits);
+protoOf(IobProfile).ub = function () {
+  return this.autosensMax;
 };
-protoOf(IobProfile).copy = function (dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, $super) {
+protoOf(IobProfile).vb = function () {
+  return this.highTempTargetRaisesSensitivity;
+};
+protoOf(IobProfile).wb = function () {
+  return this.lowTempTargetLowersSensitivity;
+};
+protoOf(IobProfile).xi = function (dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, autosensMax, highTempTargetRaisesSensitivity, lowTempTargetLowersSensitivity) {
+  return new IobProfile(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, autosensMax, highTempTargetRaisesSensitivity, lowTempTargetLowersSensitivity);
+};
+protoOf(IobProfile).copy = function (dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, autosensMax, highTempTargetRaisesSensitivity, lowTempTargetLowersSensitivity, $super) {
   dia = dia === VOID ? this.dia : dia;
   basalProfile = basalProfile === VOID ? this.basalProfile : basalProfile;
   insulinModel = insulinModel === VOID ? this.insulinModel : insulinModel;
@@ -4686,10 +4736,13 @@ protoOf(IobProfile).copy = function (dia, basalProfile, insulinModel, insulinPea
   timezoneOffsetMinutes = timezoneOffsetMinutes === VOID ? this.timezoneOffsetMinutes : timezoneOffsetMinutes;
   targetBg = targetBg === VOID ? this.targetBg : targetBg;
   outUnits = outUnits === VOID ? this.outUnits : outUnits;
-  return this.ti(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits);
+  autosensMax = autosensMax === VOID ? this.autosensMax : autosensMax;
+  highTempTargetRaisesSensitivity = highTempTargetRaisesSensitivity === VOID ? this.highTempTargetRaisesSensitivity : highTempTargetRaisesSensitivity;
+  lowTempTargetLowersSensitivity = lowTempTargetLowersSensitivity === VOID ? this.lowTempTargetLowersSensitivity : lowTempTargetLowersSensitivity;
+  return this.xi(dia, basalProfile, insulinModel, insulinPeakTime, useCustomPeakTime, timezoneOffsetMinutes, targetBg, outUnits, autosensMax, highTempTargetRaisesSensitivity, lowTempTargetLowersSensitivity);
 };
 protoOf(IobProfile).toString = function () {
-  return 'IobProfile(dia=' + this.dia + ', basalProfile=' + toString(this.basalProfile) + ', insulinModel=' + this.insulinModel + ', insulinPeakTime=' + this.insulinPeakTime + ', useCustomPeakTime=' + this.useCustomPeakTime + ', timezoneOffsetMinutes=' + this.timezoneOffsetMinutes + ', targetBg=' + this.targetBg + ', outUnits=' + this.outUnits + ')';
+  return 'IobProfile(dia=' + this.dia + ', basalProfile=' + toString(this.basalProfile) + ', insulinModel=' + this.insulinModel + ', insulinPeakTime=' + this.insulinPeakTime + ', useCustomPeakTime=' + this.useCustomPeakTime + ', timezoneOffsetMinutes=' + this.timezoneOffsetMinutes + ', targetBg=' + this.targetBg + ', outUnits=' + this.outUnits + ', autosensMax=' + this.autosensMax + ', highTempTargetRaisesSensitivity=' + this.highTempTargetRaisesSensitivity + ', lowTempTargetLowersSensitivity=' + this.lowTempTargetLowersSensitivity + ')';
 };
 protoOf(IobProfile).hashCode = function () {
   var result = getNumberHashCode(this.dia);
@@ -4700,6 +4753,9 @@ protoOf(IobProfile).hashCode = function () {
   result = imul(result, 31) + this.timezoneOffsetMinutes | 0;
   result = imul(result, 31) + getNumberHashCode(this.targetBg) | 0;
   result = imul(result, 31) + getStringHashCode(this.outUnits) | 0;
+  result = imul(result, 31) + getNumberHashCode(this.autosensMax) | 0;
+  result = imul(result, 31) + getBooleanHashCode(this.highTempTargetRaisesSensitivity) | 0;
+  result = imul(result, 31) + getBooleanHashCode(this.lowTempTargetLowersSensitivity) | 0;
   return result;
 };
 protoOf(IobProfile).equals = function (other) {
@@ -4724,6 +4780,12 @@ protoOf(IobProfile).equals = function (other) {
     return false;
   if (!(this.outUnits === tmp0_other_with_cast.outUnits))
     return false;
+  if (!equals(this.autosensMax, tmp0_other_with_cast.autosensMax))
+    return false;
+  if (!(this.highTempTargetRaisesSensitivity === tmp0_other_with_cast.highTempTargetRaisesSensitivity))
+    return false;
+  if (!(this.lowTempTargetLowersSensitivity === tmp0_other_with_cast.lowTempTargetLowersSensitivity))
+    return false;
   return true;
 };
 function IobBolus(timestamp, amount, type, isValid, isBasalInsulin) {
@@ -4736,19 +4798,19 @@ function IobBolus(timestamp, amount, type, isValid, isBasalInsulin) {
   this.isValid = isValid;
   this.isBasalInsulin = isBasalInsulin;
 }
-protoOf(IobBolus).ui = function () {
+protoOf(IobBolus).yi = function () {
   return this.timestamp;
 };
-protoOf(IobBolus).vi = function () {
+protoOf(IobBolus).zi = function () {
   return this.amount;
 };
-protoOf(IobBolus).wi = function () {
+protoOf(IobBolus).aj = function () {
   return this.type;
 };
-protoOf(IobBolus).xi = function () {
+protoOf(IobBolus).bj = function () {
   return this.isValid;
 };
-protoOf(IobBolus).yi = function () {
+protoOf(IobBolus).cj = function () {
   return this.isBasalInsulin;
 };
 protoOf(IobBolus).j6 = function () {
@@ -4766,7 +4828,7 @@ protoOf(IobBolus).pb = function () {
 protoOf(IobBolus).qb = function () {
   return this.isBasalInsulin;
 };
-protoOf(IobBolus).zi = function (timestamp, amount, type, isValid, isBasalInsulin) {
+protoOf(IobBolus).dj = function (timestamp, amount, type, isValid, isBasalInsulin) {
   return new IobBolus(timestamp, amount, type, isValid, isBasalInsulin);
 };
 protoOf(IobBolus).copy = function (timestamp, amount, type, isValid, isBasalInsulin, $super) {
@@ -4775,7 +4837,7 @@ protoOf(IobBolus).copy = function (timestamp, amount, type, isValid, isBasalInsu
   type = type === VOID ? this.type : type;
   isValid = isValid === VOID ? this.isValid : isValid;
   isBasalInsulin = isBasalInsulin === VOID ? this.isBasalInsulin : isBasalInsulin;
-  return this.zi(timestamp, amount, type, isValid, isBasalInsulin);
+  return this.dj(timestamp, amount, type, isValid, isBasalInsulin);
 };
 protoOf(IobBolus).toString = function () {
   return 'IobBolus(timestamp=' + this.timestamp + ', amount=' + this.amount + ', type=' + this.type + ', isValid=' + this.isValid + ', isBasalInsulin=' + this.isBasalInsulin + ')';
@@ -4816,7 +4878,7 @@ function IobTempBasal(timestamp, duration, rate, isAbsolute, type, isValid) {
   this.type = type;
   this.isValid = isValid;
 }
-protoOf(IobTempBasal).ui = function () {
+protoOf(IobTempBasal).yi = function () {
   return this.timestamp;
 };
 protoOf(IobTempBasal).ve = function () {
@@ -4825,13 +4887,13 @@ protoOf(IobTempBasal).ve = function () {
 protoOf(IobTempBasal).we = function () {
   return this.rate;
 };
-protoOf(IobTempBasal).aj = function () {
+protoOf(IobTempBasal).ej = function () {
   return this.isAbsolute;
 };
-protoOf(IobTempBasal).wi = function () {
+protoOf(IobTempBasal).aj = function () {
   return this.type;
 };
-protoOf(IobTempBasal).xi = function () {
+protoOf(IobTempBasal).bj = function () {
   return this.isValid;
 };
 protoOf(IobTempBasal).j6 = function () {
@@ -4852,7 +4914,7 @@ protoOf(IobTempBasal).qb = function () {
 protoOf(IobTempBasal).rb = function () {
   return this.isValid;
 };
-protoOf(IobTempBasal).bj = function (timestamp, duration, rate, isAbsolute, type, isValid) {
+protoOf(IobTempBasal).fj = function (timestamp, duration, rate, isAbsolute, type, isValid) {
   return new IobTempBasal(timestamp, duration, rate, isAbsolute, type, isValid);
 };
 protoOf(IobTempBasal).copy = function (timestamp, duration, rate, isAbsolute, type, isValid, $super) {
@@ -4862,7 +4924,7 @@ protoOf(IobTempBasal).copy = function (timestamp, duration, rate, isAbsolute, ty
   isAbsolute = isAbsolute === VOID ? this.isAbsolute : isAbsolute;
   type = type === VOID ? this.type : type;
   isValid = isValid === VOID ? this.isValid : isValid;
-  return this.bj(timestamp, duration, rate, isAbsolute, type, isValid);
+  return this.fj(timestamp, duration, rate, isAbsolute, type, isValid);
 };
 protoOf(IobTempBasal).toString = function () {
   return 'IobTempBasal(timestamp=' + this.timestamp + ', duration=' + this.duration + ', rate=' + this.rate + ', isAbsolute=' + this.isAbsolute + ', type=' + this.type + ', isValid=' + this.isValid + ')';
@@ -4905,19 +4967,19 @@ function IobExtendedBolus(timestamp, duration, amount, isValid, isEmulatingTempB
   this.isValid = isValid;
   this.isEmulatingTempBasal = isEmulatingTempBasal;
 }
-protoOf(IobExtendedBolus).ui = function () {
+protoOf(IobExtendedBolus).yi = function () {
   return this.timestamp;
 };
 protoOf(IobExtendedBolus).ve = function () {
   return this.duration;
 };
-protoOf(IobExtendedBolus).vi = function () {
+protoOf(IobExtendedBolus).zi = function () {
   return this.amount;
 };
-protoOf(IobExtendedBolus).xi = function () {
+protoOf(IobExtendedBolus).bj = function () {
   return this.isValid;
 };
-protoOf(IobExtendedBolus).cj = function () {
+protoOf(IobExtendedBolus).gj = function () {
   return this.isEmulatingTempBasal;
 };
 protoOf(IobExtendedBolus).j6 = function () {
@@ -4935,7 +4997,7 @@ protoOf(IobExtendedBolus).pb = function () {
 protoOf(IobExtendedBolus).qb = function () {
   return this.isEmulatingTempBasal;
 };
-protoOf(IobExtendedBolus).dj = function (timestamp, duration, amount, isValid, isEmulatingTempBasal) {
+protoOf(IobExtendedBolus).hj = function (timestamp, duration, amount, isValid, isEmulatingTempBasal) {
   return new IobExtendedBolus(timestamp, duration, amount, isValid, isEmulatingTempBasal);
 };
 protoOf(IobExtendedBolus).copy = function (timestamp, duration, amount, isValid, isEmulatingTempBasal, $super) {
@@ -4944,7 +5006,7 @@ protoOf(IobExtendedBolus).copy = function (timestamp, duration, amount, isValid,
   amount = amount === VOID ? this.amount : amount;
   isValid = isValid === VOID ? this.isValid : isValid;
   isEmulatingTempBasal = isEmulatingTempBasal === VOID ? this.isEmulatingTempBasal : isEmulatingTempBasal;
-  return this.dj(timestamp, duration, amount, isValid, isEmulatingTempBasal);
+  return this.hj(timestamp, duration, amount, isValid, isEmulatingTempBasal);
 };
 protoOf(IobExtendedBolus).toString = function () {
   return 'IobExtendedBolus(timestamp=' + this.timestamp + ', duration=' + this.duration + ', amount=' + this.amount + ', isValid=' + this.isValid + ', isEmulatingTempBasal=' + this.isEmulatingTempBasal + ')';
@@ -5046,10 +5108,10 @@ protoOf(IobResult).cf = function () {
 protoOf(IobResult).bf = function () {
   return this.basaliob;
 };
-protoOf(IobResult).ej = function () {
+protoOf(IobResult).ij = function () {
   return this.netbasalinsulin;
 };
-protoOf(IobResult).fj = function () {
+protoOf(IobResult).jj = function () {
   return this.hightempinsulin;
 };
 protoOf(IobResult).ef = function () {
@@ -5058,10 +5120,10 @@ protoOf(IobResult).ef = function () {
 protoOf(IobResult).hf = function () {
   return this.iobWithZeroTemp;
 };
-protoOf(IobResult).gj = function () {
+protoOf(IobResult).kj = function () {
   return this.netInsulin;
 };
-protoOf(IobResult).hj = function () {
+protoOf(IobResult).lj = function () {
   return this.extendedBolusInsulin;
 };
 protoOf(IobResult).j6 = function () {
@@ -5097,7 +5159,7 @@ protoOf(IobResult).vb = function () {
 protoOf(IobResult).wb = function () {
   return this.extendedBolusInsulin;
 };
-protoOf(IobResult).ij = function (time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin) {
+protoOf(IobResult).mj = function (time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin) {
   return new IobResult(time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin);
 };
 protoOf(IobResult).copy = function (time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin, $super) {
@@ -5112,7 +5174,7 @@ protoOf(IobResult).copy = function (time, iob, activity, bolussnooze, basaliob, 
   iobWithZeroTemp = iobWithZeroTemp === VOID ? this.iobWithZeroTemp : iobWithZeroTemp;
   netInsulin = netInsulin === VOID ? this.netInsulin : netInsulin;
   extendedBolusInsulin = extendedBolusInsulin === VOID ? this.extendedBolusInsulin : extendedBolusInsulin;
-  return this.ij(time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin);
+  return this.mj(time, iob, activity, bolussnooze, basaliob, netbasalinsulin, hightempinsulin, lastBolusTime, iobWithZeroTemp, netInsulin, extendedBolusInsulin);
 };
 protoOf(IobResult).toString = function () {
   return 'IobResult(time=' + this.time + ', iob=' + this.iob + ', activity=' + this.activity + ', bolussnooze=' + this.bolussnooze + ', basaliob=' + this.basaliob + ', netbasalinsulin=' + this.netbasalinsulin + ', hightempinsulin=' + this.hightempinsulin + ', lastBolusTime=' + this.lastBolusTime + ', iobWithZeroTemp=' + toString_0(this.iobWithZeroTemp) + ', netInsulin=' + this.netInsulin + ', extendedBolusInsulin=' + this.extendedBolusInsulin + ')';
@@ -5206,40 +5268,40 @@ function IobInput(now, profile, boluses, tempBasals, extendedBoluses, autosens, 
   this.bolusSnoozeDivisor = bolusSnoozeDivisor;
   this.includeZeroTemp = includeZeroTemp;
 }
-protoOf(IobInput).jj = function () {
+protoOf(IobInput).nj = function () {
   return this.now;
 };
 protoOf(IobInput).qh = function () {
   return this.profile;
 };
-protoOf(IobInput).kj = function () {
+protoOf(IobInput).oj = function () {
   return this.boluses;
 };
-protoOf(IobInput).lj = function () {
+protoOf(IobInput).pj = function () {
   return this.tempBasals;
 };
-protoOf(IobInput).mj = function () {
+protoOf(IobInput).qj = function () {
   return this.extendedBoluses;
 };
-protoOf(IobInput).nj = function () {
+protoOf(IobInput).rj = function () {
   return this.autosens;
 };
-protoOf(IobInput).oj = function () {
+protoOf(IobInput).sj = function () {
   return this.exerciseMode;
 };
-protoOf(IobInput).pj = function () {
+protoOf(IobInput).tj = function () {
   return this.halfBasalExerciseTarget;
 };
-protoOf(IobInput).qj = function () {
+protoOf(IobInput).uj = function () {
   return this.isTempTarget;
 };
-protoOf(IobInput).rj = function () {
+protoOf(IobInput).vj = function () {
   return this.pumpFakingTempsByExtendedBoluses;
 };
-protoOf(IobInput).sj = function () {
+protoOf(IobInput).wj = function () {
   return this.bolusSnoozeDivisor;
 };
-protoOf(IobInput).tj = function () {
+protoOf(IobInput).xj = function () {
   return this.includeZeroTemp;
 };
 protoOf(IobInput).j6 = function () {
@@ -5278,7 +5340,7 @@ protoOf(IobInput).wb = function () {
 protoOf(IobInput).xb = function () {
   return this.includeZeroTemp;
 };
-protoOf(IobInput).uj = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp) {
+protoOf(IobInput).yj = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp) {
   return new IobInput(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp);
 };
 protoOf(IobInput).copy = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, $super) {
@@ -5294,7 +5356,7 @@ protoOf(IobInput).copy = function (now, profile, boluses, tempBasals, extendedBo
   pumpFakingTempsByExtendedBoluses = pumpFakingTempsByExtendedBoluses === VOID ? this.pumpFakingTempsByExtendedBoluses : pumpFakingTempsByExtendedBoluses;
   bolusSnoozeDivisor = bolusSnoozeDivisor === VOID ? this.bolusSnoozeDivisor : bolusSnoozeDivisor;
   includeZeroTemp = includeZeroTemp === VOID ? this.includeZeroTemp : includeZeroTemp;
-  return this.uj(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp);
+  return this.yj(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp);
 };
 protoOf(IobInput).toString = function () {
   return 'IobInput(now=' + this.now + ', profile=' + this.profile.toString() + ', boluses=' + toString(this.boluses) + ', tempBasals=' + toString(this.tempBasals) + ', extendedBoluses=' + toString(this.extendedBoluses) + ', autosens=' + toString_0(this.autosens) + ', exerciseMode=' + this.exerciseMode + ', halfBasalExerciseTarget=' + this.halfBasalExerciseTarget + ', isTempTarget=' + this.isTempTarget + ', pumpFakingTempsByExtendedBoluses=' + this.pumpFakingTempsByExtendedBoluses + ', bolusSnoozeDivisor=' + this.bolusSnoozeDivisor + ', includeZeroTemp=' + this.includeZeroTemp + ')';
@@ -5397,49 +5459,49 @@ function IobArrayInput(now, profile, boluses, tempBasals, extendedBoluses, autos
   this.horizonMinutes = horizonMinutes;
   this.stepMinutes = stepMinutes;
 }
-protoOf(IobArrayInput).jj = function () {
+protoOf(IobArrayInput).nj = function () {
   return this.now;
 };
 protoOf(IobArrayInput).qh = function () {
   return this.profile;
 };
-protoOf(IobArrayInput).kj = function () {
+protoOf(IobArrayInput).oj = function () {
   return this.boluses;
 };
-protoOf(IobArrayInput).lj = function () {
+protoOf(IobArrayInput).pj = function () {
   return this.tempBasals;
 };
-protoOf(IobArrayInput).mj = function () {
+protoOf(IobArrayInput).qj = function () {
   return this.extendedBoluses;
 };
-protoOf(IobArrayInput).nj = function () {
+protoOf(IobArrayInput).rj = function () {
   return this.autosens;
 };
-protoOf(IobArrayInput).oj = function () {
+protoOf(IobArrayInput).sj = function () {
   return this.exerciseMode;
 };
-protoOf(IobArrayInput).pj = function () {
+protoOf(IobArrayInput).tj = function () {
   return this.halfBasalExerciseTarget;
 };
-protoOf(IobArrayInput).qj = function () {
+protoOf(IobArrayInput).uj = function () {
   return this.isTempTarget;
 };
-protoOf(IobArrayInput).rj = function () {
+protoOf(IobArrayInput).vj = function () {
   return this.pumpFakingTempsByExtendedBoluses;
 };
-protoOf(IobArrayInput).sj = function () {
+protoOf(IobArrayInput).wj = function () {
   return this.bolusSnoozeDivisor;
 };
-protoOf(IobArrayInput).tj = function () {
+protoOf(IobArrayInput).xj = function () {
   return this.includeZeroTemp;
 };
-protoOf(IobArrayInput).vj = function () {
+protoOf(IobArrayInput).zj = function () {
   return this.startTime;
 };
-protoOf(IobArrayInput).wj = function () {
+protoOf(IobArrayInput).ak = function () {
   return this.horizonMinutes;
 };
-protoOf(IobArrayInput).xj = function () {
+protoOf(IobArrayInput).bk = function () {
   return this.stepMinutes;
 };
 protoOf(IobArrayInput).j6 = function () {
@@ -5487,7 +5549,7 @@ protoOf(IobArrayInput).zb = function () {
 protoOf(IobArrayInput).ac = function () {
   return this.stepMinutes;
 };
-protoOf(IobArrayInput).yj = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes) {
+protoOf(IobArrayInput).ck = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes) {
   return new IobArrayInput(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes);
 };
 protoOf(IobArrayInput).copy = function (now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes, $super) {
@@ -5506,7 +5568,7 @@ protoOf(IobArrayInput).copy = function (now, profile, boluses, tempBasals, exten
   startTime = startTime === VOID ? this.startTime : startTime;
   horizonMinutes = horizonMinutes === VOID ? this.horizonMinutes : horizonMinutes;
   stepMinutes = stepMinutes === VOID ? this.stepMinutes : stepMinutes;
-  return this.yj(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes);
+  return this.ck(now, profile, boluses, tempBasals, extendedBoluses, autosens, exerciseMode, halfBasalExerciseTarget, isTempTarget, pumpFakingTempsByExtendedBoluses, bolusSnoozeDivisor, includeZeroTemp, startTime, horizonMinutes, stepMinutes);
 };
 protoOf(IobArrayInput).toString = function () {
   return 'IobArrayInput(now=' + this.now + ', profile=' + this.profile.toString() + ', boluses=' + toString(this.boluses) + ', tempBasals=' + toString(this.tempBasals) + ', extendedBoluses=' + toString(this.extendedBoluses) + ', autosens=' + toString_0(this.autosens) + ', exerciseMode=' + this.exerciseMode + ', halfBasalExerciseTarget=' + this.halfBasalExerciseTarget + ', isTempTarget=' + this.isTempTarget + ', pumpFakingTempsByExtendedBoluses=' + this.pumpFakingTempsByExtendedBoluses + ', bolusSnoozeDivisor=' + this.bolusSnoozeDivisor + ', includeZeroTemp=' + this.includeZeroTemp + ', startTime=' + this.startTime + ', horizonMinutes=' + this.horizonMinutes + ', stepMinutes=' + this.stepMinutes + ')';
@@ -5877,7 +5939,7 @@ protoOf(AutoIsfProfileInput).cd = function () {
 protoOf(AutoIsfProfileInput).dd = function () {
   return this.smb_delivery_ratio_bg_range;
 };
-protoOf(AutoIsfProfileInput).zj = function (min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range) {
+protoOf(AutoIsfProfileInput).dk = function (min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range) {
   return new AutoIsfProfileInput(min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range);
 };
 protoOf(AutoIsfProfileInput).copy = function (min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range, $super) {
@@ -5925,7 +5987,7 @@ protoOf(AutoIsfProfileInput).copy = function (min_bg, max_bg, target_bg, sens, m
   smb_delivery_ratio_min = smb_delivery_ratio_min === VOID ? this.smb_delivery_ratio_min : smb_delivery_ratio_min;
   smb_delivery_ratio_max = smb_delivery_ratio_max === VOID ? this.smb_delivery_ratio_max : smb_delivery_ratio_max;
   smb_delivery_ratio_bg_range = smb_delivery_ratio_bg_range === VOID ? this.smb_delivery_ratio_bg_range : smb_delivery_ratio_bg_range;
-  return this.zj(min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range);
+  return this.dk(min_bg, max_bg, target_bg, sens, max_iob, temptargetSet, out_units, enable_autoISF, enableSMB_EvenOn_OddOff_always, iob_threshold_percent, profile_percentage, high_temptarget_raises_sensitivity, low_temptarget_lowers_sensitivity, sensitivity_raises_target, resistance_lowers_target, exercise_mode, autosens_max, half_basal_exercise_target, activity_detection, recentSteps5Minutes, recentSteps10Minutes, recentSteps15Minutes, recentSteps30Minutes, recentSteps60Minutes, phone_moved, time_since_start, activity_scale_factor, inactivity_scale_factor, ignore_inactivity_overnight, inactivity_idle_start, inactivity_idle_end, autoISF_version, autoISF_max, autoISF_min, bgAccel_ISF_weight, bgBrake_ISF_weight, pp_ISF_weight, lower_ISFrange_weight, higher_ISFrange_weight, dura_ISF_weight, smb_delivery_ratio, smb_delivery_ratio_min, smb_delivery_ratio_max, smb_delivery_ratio_bg_range);
 };
 protoOf(AutoIsfProfileInput).toString = function () {
   return 'AutoIsfProfileInput(min_bg=' + this.min_bg + ', max_bg=' + this.max_bg + ', target_bg=' + this.target_bg + ', sens=' + this.sens + ', max_iob=' + this.max_iob + ', temptargetSet=' + this.temptargetSet + ', out_units=' + this.out_units + ', enable_autoISF=' + this.enable_autoISF + ', enableSMB_EvenOn_OddOff_always=' + this.enableSMB_EvenOn_OddOff_always + ', iob_threshold_percent=' + this.iob_threshold_percent + ', profile_percentage=' + this.profile_percentage + ', high_temptarget_raises_sensitivity=' + this.high_temptarget_raises_sensitivity + ', low_temptarget_lowers_sensitivity=' + this.low_temptarget_lowers_sensitivity + ', sensitivity_raises_target=' + this.sensitivity_raises_target + ', resistance_lowers_target=' + this.resistance_lowers_target + ', exercise_mode=' + this.exercise_mode + ', autosens_max=' + this.autosens_max + ', half_basal_exercise_target=' + this.half_basal_exercise_target + ', activity_detection=' + this.activity_detection + ', recentSteps5Minutes=' + this.recentSteps5Minutes + ', recentSteps10Minutes=' + this.recentSteps10Minutes + ', recentSteps15Minutes=' + this.recentSteps15Minutes + ', recentSteps30Minutes=' + this.recentSteps30Minutes + ', recentSteps60Minutes=' + this.recentSteps60Minutes + ', phone_moved=' + this.phone_moved + ', time_since_start=' + this.time_since_start + ', activity_scale_factor=' + this.activity_scale_factor + ', inactivity_scale_factor=' + this.inactivity_scale_factor + ', ignore_inactivity_overnight=' + this.ignore_inactivity_overnight + ', inactivity_idle_start=' + this.inactivity_idle_start + ', inactivity_idle_end=' + this.inactivity_idle_end + ', autoISF_version=' + this.autoISF_version + ', autoISF_max=' + this.autoISF_max + ', autoISF_min=' + this.autoISF_min + ', bgAccel_ISF_weight=' + this.bgAccel_ISF_weight + ', bgBrake_ISF_weight=' + this.bgBrake_ISF_weight + ', pp_ISF_weight=' + this.pp_ISF_weight + ', lower_ISFrange_weight=' + this.lower_ISFrange_weight + ', higher_ISFrange_weight=' + this.higher_ISFrange_weight + ', dura_ISF_weight=' + this.dura_ISF_weight + ', smb_delivery_ratio=' + this.smb_delivery_ratio + ', smb_delivery_ratio_min=' + this.smb_delivery_ratio_min + ', smb_delivery_ratio_max=' + this.smb_delivery_ratio_max + ', smb_delivery_ratio_bg_range=' + this.smb_delivery_ratio_bg_range + ')';
@@ -6152,7 +6214,7 @@ protoOf(AutoIsfGlucoseStatusInput).vb = function () {
 protoOf(AutoIsfGlucoseStatusInput).wb = function () {
   return this.bg_acceleration;
 };
-protoOf(AutoIsfGlucoseStatusInput).ak = function (glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration) {
+protoOf(AutoIsfGlucoseStatusInput).ek = function (glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration) {
   return new AutoIsfGlucoseStatusInput(glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration);
 };
 protoOf(AutoIsfGlucoseStatusInput).copy = function (glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration, $super) {
@@ -6167,7 +6229,7 @@ protoOf(AutoIsfGlucoseStatusInput).copy = function (glucose, delta, short_avgdel
   parabola_fit_a1 = parabola_fit_a1 === VOID ? this.parabola_fit_a1 : parabola_fit_a1;
   parabola_fit_a2 = parabola_fit_a2 === VOID ? this.parabola_fit_a2 : parabola_fit_a2;
   bg_acceleration = bg_acceleration === VOID ? this.bg_acceleration : bg_acceleration;
-  return this.ak(glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration);
+  return this.ek(glucose, delta, short_avgdelta, long_avgdelta, dura_ISF_minutes, dura_ISF_average, parabola_fit_correlation, parabola_fit_a0, parabola_fit_a1, parabola_fit_a2, bg_acceleration);
 };
 protoOf(AutoIsfGlucoseStatusInput).toString = function () {
   return 'AutoIsfGlucoseStatusInput(glucose=' + this.glucose + ', delta=' + this.delta + ', short_avgdelta=' + this.short_avgdelta + ', long_avgdelta=' + this.long_avgdelta + ', dura_ISF_minutes=' + this.dura_ISF_minutes + ', dura_ISF_average=' + this.dura_ISF_average + ', parabola_fit_correlation=' + this.parabola_fit_correlation + ', parabola_fit_a0=' + this.parabola_fit_a0 + ', parabola_fit_a1=' + this.parabola_fit_a1 + ', parabola_fit_a2=' + this.parabola_fit_a2 + ', bg_acceleration=' + this.bg_acceleration + ')';
@@ -6232,13 +6294,13 @@ protoOf(AutoIsfMealDataInput).j6 = function () {
 protoOf(AutoIsfMealDataInput).k6 = function () {
   return this.mealCOB;
 };
-protoOf(AutoIsfMealDataInput).bk = function (carbs, mealCOB) {
+protoOf(AutoIsfMealDataInput).fk = function (carbs, mealCOB) {
   return new AutoIsfMealDataInput(carbs, mealCOB);
 };
 protoOf(AutoIsfMealDataInput).copy = function (carbs, mealCOB, $super) {
   carbs = carbs === VOID ? this.carbs : carbs;
   mealCOB = mealCOB === VOID ? this.mealCOB : mealCOB;
-  return this.bk(carbs, mealCOB);
+  return this.fk(carbs, mealCOB);
 };
 protoOf(AutoIsfMealDataInput).toString = function () {
   return 'AutoIsfMealDataInput(carbs=' + this.carbs + ', mealCOB=' + this.mealCOB + ')';
@@ -6278,16 +6340,16 @@ protoOf(AutoIsfOverlayInput).rh = function () {
 protoOf(AutoIsfOverlayInput).uh = function () {
   return this.meal_data;
 };
-protoOf(AutoIsfOverlayInput).ck = function () {
+protoOf(AutoIsfOverlayInput).gk = function () {
   return this.autosens_ratio;
 };
 protoOf(AutoIsfOverlayInput).wh = function () {
   return this.microBolusAllowed;
 };
-protoOf(AutoIsfOverlayInput).dk = function () {
+protoOf(AutoIsfOverlayInput).hk = function () {
   return this.current_iob;
 };
-protoOf(AutoIsfOverlayInput).ek = function () {
+protoOf(AutoIsfOverlayInput).ik = function () {
   return this.now_hour;
 };
 protoOf(AutoIsfOverlayInput).j6 = function () {
@@ -6311,7 +6373,7 @@ protoOf(AutoIsfOverlayInput).rb = function () {
 protoOf(AutoIsfOverlayInput).sb = function () {
   return this.now_hour;
 };
-protoOf(AutoIsfOverlayInput).fk = function (profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour) {
+protoOf(AutoIsfOverlayInput).jk = function (profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour) {
   return new AutoIsfOverlayInput(profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour);
 };
 protoOf(AutoIsfOverlayInput).copy = function (profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour, $super) {
@@ -6322,7 +6384,7 @@ protoOf(AutoIsfOverlayInput).copy = function (profile, glucose_status, meal_data
   microBolusAllowed = microBolusAllowed === VOID ? this.microBolusAllowed : microBolusAllowed;
   current_iob = current_iob === VOID ? this.current_iob : current_iob;
   now_hour = now_hour === VOID ? this.now_hour : now_hour;
-  return this.fk(profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour);
+  return this.jk(profile, glucose_status, meal_data, autosens_ratio, microBolusAllowed, current_iob, now_hour);
 };
 protoOf(AutoIsfOverlayInput).toString = function () {
   return 'AutoIsfOverlayInput(profile=' + this.profile.toString() + ', glucose_status=' + this.glucose_status.toString() + ', meal_data=' + this.meal_data.toString() + ', autosens_ratio=' + this.autosens_ratio + ', microBolusAllowed=' + this.microBolusAllowed + ', current_iob=' + this.current_iob + ', now_hour=' + this.now_hour + ')';
@@ -6373,16 +6435,16 @@ protoOf(AutoIsfOverlayResult).ea = function () {
 protoOf(AutoIsfOverlayResult).kh = function () {
   return this.autoISF_msg;
 };
-protoOf(AutoIsfOverlayResult).gk = function () {
+protoOf(AutoIsfOverlayResult).kk = function () {
   return this.loop_wanted_smb;
 };
-protoOf(AutoIsfOverlayResult).hk = function () {
+protoOf(AutoIsfOverlayResult).lk = function () {
   return this.smb_ratio;
 };
-protoOf(AutoIsfOverlayResult).ik = function () {
+protoOf(AutoIsfOverlayResult).mk = function () {
   return this.sensitivity_ratio;
 };
-protoOf(AutoIsfOverlayResult).jk = function () {
+protoOf(AutoIsfOverlayResult).nk = function () {
   return this.activity_ratio;
 };
 protoOf(AutoIsfOverlayResult).j6 = function () {
@@ -6403,7 +6465,7 @@ protoOf(AutoIsfOverlayResult).qb = function () {
 protoOf(AutoIsfOverlayResult).rb = function () {
   return this.activity_ratio;
 };
-protoOf(AutoIsfOverlayResult).kk = function (variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio) {
+protoOf(AutoIsfOverlayResult).ok = function (variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio) {
   return new AutoIsfOverlayResult(variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio);
 };
 protoOf(AutoIsfOverlayResult).copy = function (variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio, $super) {
@@ -6413,7 +6475,7 @@ protoOf(AutoIsfOverlayResult).copy = function (variable_sens, autoISF_msg, loop_
   smb_ratio = smb_ratio === VOID ? this.smb_ratio : smb_ratio;
   sensitivity_ratio = sensitivity_ratio === VOID ? this.sensitivity_ratio : sensitivity_ratio;
   activity_ratio = activity_ratio === VOID ? this.activity_ratio : activity_ratio;
-  return this.kk(variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio);
+  return this.ok(variable_sens, autoISF_msg, loop_wanted_smb, smb_ratio, sensitivity_ratio, activity_ratio);
 };
 protoOf(AutoIsfOverlayResult).toString = function () {
   return 'AutoIsfOverlayResult(variable_sens=' + this.variable_sens + ', autoISF_msg=' + this.autoISF_msg + ', loop_wanted_smb=' + this.loop_wanted_smb + ', smb_ratio=' + this.smb_ratio + ', sensitivity_ratio=' + this.sensitivity_ratio + ', activity_ratio=' + this.activity_ratio + ')';
@@ -6763,18 +6825,18 @@ function DoubleKey_ActivityMonitorRatio_getInstance() {
   return DoubleKey_ActivityMonitorRatio_instance;
 }
 function CalcEnginePreferences(activityMonitorRatio, stepActivityDetected, stepInactivityDetected) {
-  this.lk_1 = activityMonitorRatio;
-  this.mk_1 = stepActivityDetected;
-  this.nk_1 = stepInactivityDetected;
+  this.pk_1 = activityMonitorRatio;
+  this.qk_1 = stepActivityDetected;
+  this.rk_1 = stepInactivityDetected;
 }
 protoOf(CalcEnginePreferences).l8 = function (key) {
   var tmp;
   switch (key.w_1) {
     case 0:
-      tmp = this.mk_1;
+      tmp = this.qk_1;
       break;
     case 1:
-      tmp = this.nk_1;
+      tmp = this.rk_1;
       break;
     default:
       noWhenBranchMatchedException();
@@ -6785,7 +6847,7 @@ protoOf(CalcEnginePreferences).l8 = function (key) {
 protoOf(CalcEnginePreferences).k8 = function (key) {
   var tmp;
   if (key.w_1 === 0) {
-    tmp = this.lk_1;
+    tmp = this.pk_1;
   } else {
     noWhenBranchMatchedException();
   }
@@ -6798,10 +6860,10 @@ function computeDetermineBasal(input) {
   return computeDetermineBasalAutoIsf(input);
 }
 function calculateIob(input) {
-  return IobEngine_instance.li(input);
+  return IobEngine_instance.mi(input);
 }
 function calculateIobArray(input) {
-  return IobEngine_instance.mi(input);
+  return IobEngine_instance.ni(input);
 }
 //region block: init
 AutoIsfEngine_instance = new AutoIsfEngine();

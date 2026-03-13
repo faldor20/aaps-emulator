@@ -64,6 +64,119 @@ class IobEngineTest {
     }
 
     @Test
+    fun highTempTargetRaisesSensitivityUsesTempTargetRatio() {
+        val now = 1_700_000_000_000.0
+        val tempBasals = arrayOf(
+            IobTempBasal(
+                timestamp = now - 30.0 * 60_000.0,
+                duration = 30.0 * 60_000.0,
+                rate = 0.5,
+                isAbsolute = true
+            )
+        )
+
+        val autosensOnly = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(targetBg = 120.0),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(1.1),
+                isTempTarget = true
+            )
+        )
+        val tempTargetSensitive = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(
+                    targetBg = 120.0,
+                    highTempTargetRaisesSensitivity = true
+                ),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(1.1),
+                isTempTarget = true
+            )
+        )
+
+        assertTrue(tempTargetSensitive.basaliob > autosensOnly.basaliob)
+    }
+
+    @Test
+    fun lowTempTargetLowersSensitivityRespectsAutosensMax() {
+        val now = 1_700_000_000_000.0
+        val tempBasals = arrayOf(
+            IobTempBasal(
+                timestamp = now - 30.0 * 60_000.0,
+                duration = 30.0 * 60_000.0,
+                rate = 1.3,
+                isAbsolute = true
+            )
+        )
+
+        val autosensOnly = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(targetBg = 80.0),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(0.8),
+                isTempTarget = true
+            )
+        )
+        val tempTargetResistant = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(
+                    targetBg = 80.0,
+                    autosensMax = 1.2,
+                    lowTempTargetLowersSensitivity = true
+                ),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(0.8),
+                isTempTarget = true
+            )
+        )
+
+        assertTrue(tempTargetResistant.basaliob < autosensOnly.basaliob)
+    }
+
+    @Test
+    fun zeroHalfBasalExerciseTargetFallsBackToDefault() {
+        val now = 1_700_000_000_000.0
+        val tempBasals = arrayOf(
+            IobTempBasal(
+                timestamp = now - 30.0 * 60_000.0,
+                duration = 30.0 * 60_000.0,
+                rate = 0.5,
+                isAbsolute = true
+            )
+        )
+
+        val withZeroTarget = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(targetBg = 120.0),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(1.1),
+                exerciseMode = true,
+                halfBasalExerciseTarget = 0.0,
+                isTempTarget = true
+            )
+        )
+        val withDefaultTarget = IobEngine.calculate(
+            IobInput(
+                now = now,
+                profile = profile.copy(targetBg = 120.0),
+                tempBasals = tempBasals,
+                autosens = IobAutosens(1.1),
+                exerciseMode = true,
+                halfBasalExerciseTarget = 160.0,
+                isTempTarget = true
+            )
+        )
+
+        assertEquals(withDefaultTarget.basaliob, withZeroTarget.basaliob, 0.000001)
+    }
+
+    @Test
     fun runningExtendedBolusIsTruncatedAtNow() {
         val now = 1_700_000_000_000.0
         val result = IobEngine.calculateArray(

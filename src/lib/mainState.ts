@@ -33,7 +33,13 @@ export const results: ReadableAtom<EmulationResult[]> = computed([parsedLog, ove
         return [];
     }
 
-    return runReplayEmulation(parsedLog, selectedInsulinConfig, overriddenStep?.currentTime, profileOverrideConfig);
+    const defaultReplayStartTime = parsedLog.replayRuntime.mode === 'exact_replay_supported'
+        ? parsedLog.frames[0]?.input.currentTime
+        : undefined;
+    const overrideStartTime = overriddenStep?.currentTime ?? defaultReplayStartTime;
+    const effectiveOverrideProfile = profileOverrideConfig ?? {};
+
+    return runReplayEmulation(parsedLog, selectedInsulinConfig, overrideStartTime, effectiveOverrideProfile);
 });
 
 export const replayValidationSummary: ReadableAtom<ReplayValidationReport | undefined> = computed(

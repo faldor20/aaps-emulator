@@ -1,40 +1,15 @@
 import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseState } from './glucoseReplay';
-import { classifyReplayFidelity } from './fidelity';
 import { buildReplayValidationReport } from './validation';
-import { buildReplaySeed } from '../replayHistory';
-import { buildCanonicalReplayTimeline } from './timeline';
-import { createInitialBranchState, runBranchFrame, shouldContinueOverride } from './branchRunner';
-import type { BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayFidelity, ReplayFrame, ReplayValidationReport } from '../types';
-import { convertBgToDisplayUnits } from '../units';
+import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
+import { applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, runBranchFrame, shouldContinueOverride, snapshotReplayStateFootprint } from './branchRunner';
+import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayValidationReport } from '../types';
+import { convertBgToDisplayUnits, isMmolUnits } from '../units';
 
-function resolveFidelity(parsedLog: ParsedAnalysisLog): ReplayFidelity {
-    return parsedLog.fidelitySummary.coverage
-        ? parsedLog.fidelitySummary
-        : classifyReplayFidelity({
-            schemaVersion: parsedLog.schemaVersion,
-            schemaVersionsSeen: [parsedLog.schemaVersion],
-            frameCount: parsedLog.frames.length,
-            replaySeedRecordCount: parsedLog.replaySeed ? 1 : 0,
-            importedSeedHistoryCount: parsedLog.replaySeed?.history.length ?? 0,
-            importedSeedHistory24Count: parsedLog.replaySeed?.history24.length ?? 0,
-            topLevelEventCount: parsedLog.events.length,
-            canonicalEventCount: parsedLog.canonicalEvents.length,
-            keptEventCount: parsedLog.canonicalEvents.filter((event) => event.includedInMergedHistory).length,
-            duplicateEventCount: parsedLog.canonicalEvents.filter((event) => event.dedupeStatus === 'duplicate').length,
-            droppedEventCount: 0,
-            invalidTimestampCount: 0,
-            hasReplaySeedCurrentTemp: Boolean(parsedLog.replaySeed?.currentTemp),
-            currentTempState: parsedLog.replaySeed?.currentTemp ? 'complete' : 'missing',
-            currentTempHasSafeAnchor: parsedLog.replaySeed?.diagnostics.currentTempHasSafeAnchor ?? true,
-            hasReplaySeedBasalProfile: Boolean(parsedLog.replaySeed?.basalprofile?.length),
-            basalProfileState: parsedLog.replaySeed?.basalprofile?.length ? 'complete' : 'missing',
-            seedHistoryState: (parsedLog.replaySeed?.history.length ?? 0) > 0 ? 'complete' : 'missing',
-            history24State: (parsedLog.replaySeed?.history24.length ?? 0) > 0 ? 'complete' : 'missing',
-            tempBasalEventCount: parsedLog.canonicalEvents.filter((event) => event.includedInMergedHistory && event.kind === 'temp_basal').length,
-            bolusEventCount: parsedLog.canonicalEvents.filter((event) => event.includedInMergedHistory && event.kind === 'bolus').length,
-            diagnostics: parsedLog.diagnostics ?? [],
-        });
-}
+type ReplayExecutionPolicy = {
+    mode: ReplayExecutionMode;
+    shouldApplyOverride: boolean;
+    allowLoggedLoopDosingIngestion: boolean;
+};
 
 function applyGlucoseApproximationFidelity(fidelity: ReplayFidelity, glucoseState: BranchGlucoseState): ReplayFidelity {
     if (glucoseState.approximationReasons.length === 0) {
@@ -56,17 +31,115 @@ function withBranchFidelity(branch: EmulationBranch, fidelity: ReplayFidelity): 
     };
 }
 
+function hasDefinedOverrideChanges(profile: OverrideProfile | undefined): boolean {
+    return Object.values(profile ?? {}).some((value) => value !== undefined);
+}
+
+function hasProfileOverrideDifference(profile: AutoISFProfile, overrideProfile: OverrideProfile | undefined): boolean {
+    if (!overrideProfile) {
+        return false;
+    }
+
+    return Object.entries(overrideProfile).some(([key, value]) => value !== undefined && profile[key as keyof AutoISFProfile] !== value);
+}
+
+function resolveReplayExecutionMode(parsedLog: ParsedAnalysisLog, splitTime: number | undefined, overrideProfile: OverrideProfile | undefined): ReplayExecutionMode {
+    if (splitTime === undefined || !hasDefinedOverrideChanges(overrideProfile)) {
+        return 'parity';
+    }
+
+    let previousFrame: ReplayFrame | undefined;
+    let overrideEnabled = true;
+
+    for (const frame of parsedLog.frames) {
+        if (frame.input.currentTime < splitTime) {
+            previousFrame = frame;
+            continue;
+        }
+
+        if (overrideEnabled) {
+            overrideEnabled = shouldContinueOverride(previousFrame?.input, frame.input, overrideProfile);
+        }
+
+        if (!overrideEnabled) {
+            previousFrame = frame;
+            continue;
+        }
+
+        if (hasProfileOverrideDifference(frame.input.profile, overrideProfile)) {
+            return 'counterfactual';
+        }
+
+        previousFrame = frame;
+    }
+
+    return 'parity';
+}
+
+function resolveExecutionPolicy(mode: ReplayExecutionMode, overrideEnabled: boolean): ReplayExecutionPolicy {
+    return {
+        mode,
+        shouldApplyOverride: mode === 'counterfactual' && overrideEnabled,
+        allowLoggedLoopDosingIngestion: false,
+    };
+}
+
 export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: InsulinConfig, overrideStartTime?: number, overrideProfile?: OverrideProfile): EmulationResult[] {
-    const seed = parsedLog.replaySeed ?? buildReplaySeed(parsedLog.frames[0]?.input.profile ?? parsedLog.steps[0]?.profile, parsedLog.frames[0]?.input.currentTemp ?? parsedLog.steps[0]?.currentTemp);
-    const fidelity = resolveFidelity(parsedLog);
-    const timeline = buildCanonicalReplayTimeline(parsedLog);
+    const fidelity = parsedLog.fidelitySummary;
     const results: EmulationResult[] = [];
-    let originalState = createInitialBranchState(seed);
-    let emulatedState = createInitialBranchState(seed);
     let previousFrame: ReplayFrame | undefined;
     let overrideEnabled = Boolean(overrideStartTime);
-    let emulatedGlucoseState = seedBranchGlucoseState(parsedLog.frames[0]?.input.glucoseStatus ?? parsedLog.steps[0]?.glucoseStatus, branchGlucoseReplayMode);
+    const executionMode = resolveReplayExecutionMode(parsedLog, overrideStartTime, overrideProfile);
+
+    if (parsedLog.replayRuntime.mode !== 'exact_replay_supported') {
+        return parsedLog.frames.map((frame) => ({
+            og: {
+                currentTime: new Date(frame.input.currentTime),
+                is_mg_dl: !isMmolUnits(frame.input.profile.out_units),
+                temp: 'absolute',
+                bg: frame.loggedResult?.bg ?? frame.input.glucoseStatus.glucose,
+                tick: '',
+                eventualBG: frame.loggedResult?.eventualBG ?? frame.input.glucoseStatus.glucose,
+                targetBG: frame.loggedResult?.targetBG ?? frame.input.profile.target_bg,
+                insulinReq: frame.loggedResult?.insulinReq ?? 0,
+                deliverAt: new Date(frame.loggedResult?.deliverAt ?? frame.input.currentTime),
+                sensitivityRatio: frame.loggedResult?.sensitivityRatio ?? 1,
+                variable_sens: frame.loggedResult?.variable_sens ?? frame.input.profile.sens,
+                predBGs: { IOB: [], ZT: [] },
+                COB: frame.input.mealData.mealCOB,
+                IOB: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob ?? 0,
+                reason: frame.loggedResult?.reason ?? '',
+                autoISF_msg: '',
+                units: frame.loggedResult?.units,
+                rate: frame.loggedResult?.rate,
+                duration: frame.loggedResult?.duration,
+                insulin: {
+                    iob: frame.input.iobData[0]?.iob ?? 0,
+                    activity: frame.input.iobData[0]?.activity ?? 0,
+                    bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
+                },
+                replayFidelity: fidelity,
+                validation: {
+                    matched: false,
+                    hasReference: false,
+                    deltas: {},
+                    reasons: ['runtime replay unsupported'],
+                },
+            },
+            fidelity,
+        }));
+    }
+
+    const seed = parsedLog.replayRuntime.contract.seed;
+    const timeline = buildCanonicalReplayTimeline(parsedLog);
+    let originalState = createInitialBranchState(seed);
+    let emulatedState = createInitialBranchState(seed);
     let originalGlucoseSeeded = false;
+    let splitActivated = false;
+    let splitCloneCount = 0;
+    let postSplitOriginalToEmulatedSyncCount = 0;
+    let originalPostSplitLoggedLoopDosingApplicationCount = 0;
+    let emulatedPostSplitLoggedLoopDosingApplicationCount = 0;
 
     for (const [frameIndex, frame] of parsedLog.frames.entries()) {
         if (!originalGlucoseSeeded) {
@@ -81,74 +154,99 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             originalGlucoseSeeded = true;
         }
 
+        const reachedSplitFrame = overrideStartTime !== undefined && frame.input.currentTime >= overrideStartTime;
+        if (!splitActivated && reachedSplitFrame) {
+            emulatedState = cloneBranchState(originalState);
+            splitActivated = true;
+            splitCloneCount += 1;
+        }
+
+        if (splitActivated && overrideEnabled) {
+            overrideEnabled = shouldContinueOverride(previousFrame?.input, frame.input, overrideProfile);
+        }
+
+        const policy = resolveExecutionPolicy(executionMode, overrideEnabled);
+        const splitFrameEntries = getTimelineEntriesAtTime(frame.timestamp, timeline.loopControlledEntries);
+        const emulatedStateBeforeFrame = emulatedState;
+
+        const originalBeforeCount = originalState.loggedLoopDosingApplicationCount;
         const originalFrame = runBranchFrame({
             frame,
             frameIndex,
             state: originalState,
-            timeline: timeline.entries,
+            timeline: timeline.loopControlledEntries,
             insulinConfig: insulinConf,
             fidelity,
             mode: 'original',
         });
         originalState = originalFrame.state;
-
-        let emulatedBranch = undefined;
-        const inOverrideRange = overrideStartTime !== undefined && frame.input.currentTime >= overrideStartTime && overrideEnabled;
-        if (inOverrideRange) {
-            overrideEnabled = shouldContinueOverride(previousFrame?.input, frame.input, overrideProfile);
+        if (splitActivated) {
+            originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalBeforeCount;
+        }
+        const originalAfterCount = originalState.loggedLoopDosingApplicationCount;
+        originalState = applyTimelineEntriesToState(originalState, splitFrameEntries);
+        if (splitActivated) {
+            originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalAfterCount;
         }
 
-        if (inOverrideRange && overrideEnabled) {
-            emulatedGlucoseState = projectBgReplay(emulatedGlucoseState, {
-                time: frame.input.currentTime,
-                originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
-            });
-            emulatedGlucoseState = deriveReplayGlucoseStatus(
-                emulatedGlucoseState,
-                frame.input.glucoseStatus,
-                (overrideProfile?.target_bg ?? frame.input.profile.target_bg),
-                frame.input.currentTime,
-            );
+        let emulatedBranch = undefined;
+        let emulatedBranchExecuted = false;
+        if (splitActivated && reachedSplitFrame) {
+            const glucoseStateOverride = policy.shouldApplyOverride
+                ? deriveReplayGlucoseStatus(
+                    projectBgReplay(emulatedState.glucoseState, {
+                        time: frame.input.currentTime,
+                        originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
+                    }),
+                    frame.input.glucoseStatus,
+                    (overrideProfile?.target_bg ?? frame.input.profile.target_bg),
+                    frame.input.currentTime,
+                )
+                : undefined;
             const emulatedFrame = runBranchFrame({
                 frame,
                 frameIndex,
                 state: emulatedState,
-                timeline: timeline.entries,
+                timeline: policy.allowLoggedLoopDosingIngestion ? timeline.loopControlledEntries : [],
                 insulinConfig: insulinConf,
                 fidelity,
                 mode: 'emulated',
-                overrideProfile,
-                glucoseStateOverride: emulatedGlucoseState,
+                overrideProfile: policy.shouldApplyOverride ? overrideProfile : undefined,
+                glucoseStateOverride,
             });
+            emulatedBranchExecuted = true;
             emulatedState = emulatedFrame.state;
-            emulatedGlucoseState = advanceBgReplay(emulatedFrame.glucoseState, {
-                time: frame.input.currentTime,
-                originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
-                originalActivity: originalFrame.branch.insulin.activity,
-                emulatedActivity: emulatedFrame.branch.insulin.activity,
-                originalSensitivity: originalFrame.branch.variable_sens,
-                emulatedSensitivity: emulatedFrame.branch.variable_sens,
-            });
+            emulatedPostSplitLoggedLoopDosingApplicationCount = emulatedState.loggedLoopDosingApplicationCount;
+            if (policy.shouldApplyOverride) {
+                emulatedState = {
+                    ...emulatedState,
+                    glucoseState: advanceBgReplay(emulatedFrame.glucoseState, {
+                        time: frame.input.currentTime,
+                        originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
+                        originalActivity: originalFrame.branch.insulin.activity,
+                        emulatedActivity: emulatedFrame.branch.insulin.activity,
+                        originalSensitivity: originalFrame.branch.variable_sens,
+                        emulatedSensitivity: emulatedFrame.branch.variable_sens,
+                    }),
+                };
+            }
             emulatedBranch = emulatedFrame.branch;
-            emulatedState = {
-                ...emulatedState,
-                glucoseState: emulatedGlucoseState,
-            };
-            emulatedBranch = withBranchFidelity(emulatedBranch, applyGlucoseApproximationFidelity(fidelity, emulatedGlucoseState));
-        } else {
-            emulatedState = {
-                ...originalState,
-                treatmentStore: [...originalState.treatmentStore],
-                appliedTreatments: [...originalState.appliedTreatments],
-                validation: [...originalState.validation],
-                glucoseState: originalState.glucoseState,
-            };
-            emulatedGlucoseState = emulatedState.glucoseState;
+            emulatedBranch = withBranchFidelity(emulatedBranch, applyGlucoseApproximationFidelity(fidelity, emulatedState.glucoseState));
+            if (splitActivated) {
+                postSplitOriginalToEmulatedSyncCount += Number(
+                    emulatedState.treatmentStore === originalState.treatmentStore
+                    || emulatedState.appliedTreatments === originalState.appliedTreatments
+                    || emulatedState.validation === originalState.validation
+                    || emulatedState.glucoseState === originalState.glucoseState,
+                );
+                postSplitOriginalToEmulatedSyncCount += Number(emulatedState === originalState);
+                postSplitOriginalToEmulatedSyncCount += Number(emulatedState === emulatedStateBeforeFrame && reachedSplitFrame);
+            }
         }
 
-        const latestPoint = emulatedGlucoseState.latest;
+        const latestPoint = emulatedState.glucoseState.latest;
         const originalFidelity = applyGlucoseApproximationFidelity(fidelity, originalFrame.glucoseState);
-        const emulatedFidelity = applyGlucoseApproximationFidelity(fidelity, emulatedGlucoseState);
+        const emulatedFidelity = applyGlucoseApproximationFidelity(fidelity, emulatedState.glucoseState);
         const ogBranch = withBranchFidelity(originalFrame.branch, originalFidelity);
         const adjustedEmulatedBranch = emulatedBranch && latestPoint
             ? {
@@ -168,6 +266,19 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 }
                 : undefined,
             fidelity: emulatedBranch ? emulatedFidelity : originalFidelity,
+            diagnostics: {
+                executionMode,
+                originalState: snapshotReplayStateFootprint(originalState),
+                emulatedState: snapshotReplayStateFootprint(emulatedState),
+                emulatedBranchExecuted,
+                emulatedHistoryGrowthCount: Math.max(0, emulatedState.treatmentStore.length - originalState.treatmentStore.length),
+                originalEffectiveBasalRate: ogBranch.effectiveBasalRate,
+                emulatedEffectiveBasalRate: adjustedEmulatedBranch?.effectiveBasalRate,
+                originalPostSplitLoggedLoopDosingApplicationCount,
+                emulatedPostSplitLoggedLoopDosingApplicationCount,
+                splitCloneCount,
+                postSplitOriginalToEmulatedSyncCount,
+            },
         });
 
         previousFrame = frame;

@@ -6,10 +6,20 @@ This emulator now imports only AndroidAPS `analysis.log` exports.
 
 - Enable the `ANALYSIS` log option in AndroidAPS before collecting data.
 - Import `analysis.log` directly, or a zip export that contains `analysis.log`.
-- The importer supports JSON Lines records with `schemaVersion: 1` and `schemaVersion: 2`.
+- The importer still parses JSON Lines records with `schemaVersion: 1` and `schemaVersion: 2`.
 - Supported events today are `aps.determine_basal`, `treatment.bolus`, `treatment.temp_basal`, and `replay.seed`.
-- `schemaVersion: 2` can include replay seed history for higher-fidelity Plan C replay.
+- Only `schemaVersion: 2` with imported `replay.seed` data can execute runtime replay.
+- Runtime replay is v2-only and runs only when `buildReplayRuntimeContract(parsedLog)` yields `exact_replay_supported`.
+- Logs that fail the runtime contract remain parseable for diagnostics and report `validation_only_unsupported` with stable reason codes.
 - Legacy plain-text AndroidAPS logs are no longer supported.
+
+## Runtime Replay Contract
+
+- Runtime modes are `exact_replay_supported` and `validation_only_unsupported`.
+- Exact replay requires `schemaVersion: 2`, at least one determine-basal frame, imported `replay.seed`, `history`, `history24`, `currentTemp`, and `basalprofile`.
+- Runtime replay never falls back to inferred treatments from logged determine-basal outputs.
+- Parse-only fallback seeds are no longer constructed on the runtime path.
+- Schema sufficiency decision for the current implementation is `current_v2_seed_sufficient` for the frozen runtime contract above; unsupported logs are rejected at runtime instead of approximated.
 
 ## Sample fixture
 For parser development and regression testing, see `src/lib/fixtures/analysis-log.sample.jsonl`.

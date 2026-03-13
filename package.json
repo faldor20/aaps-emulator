@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "test": "vitest run"
+    "test": "vitest run",
+    "perf:replay": "node ./scripts/replay-perf-report.mjs measure",
+    "perf:replay:check": "node ./scripts/replay-perf-report.mjs check"
   },
   "packageManager": "pnpm@9.12.1",
   "devDependencies": {

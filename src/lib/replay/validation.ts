@@ -1,4 +1,4 @@
-import { BRANCH_VALIDATION_TOLERANCES } from './branchComparison';
+import { BRANCH_VALIDATION_TOLERANCES, compareLoggedAndReplayed } from './branchComparison';
 import type {
     BranchValidation,
     BranchValidationDelta,
@@ -11,8 +11,12 @@ import type {
     ReplayFrame,
     ReplayValidationFrame,
     ReplayValidationReport,
+    ReplayValidationSections,
     ReplayValidationSummary,
     ReplayValidationWarning,
+    ReplayRuntimeUnsupportedReasonCode,
+    ReplayParityStatus,
+    ReplayEmulationStatus,
 } from '../types';
 
 const LARGE_DRIFT_THRESHOLDS = {
@@ -137,18 +141,64 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         logged: frame.loggedResult,
         original: results[index]?.og,
         emulated: results[index]?.emulated,
-        originalVsLogged: results[index]?.og.validation,
+        originalVsLogged: results[index]?.og ? compareLoggedAndReplayed(frame.loggedResult, results[index].og) : undefined,
         emulatedVsOriginal: compareBranches(results[index]?.og, results[index]?.emulated),
     } satisfies ReplayValidationFrame));
 
     return {
         fidelity: results[0]?.fidelity ?? { level: 'exact', reasons: [] },
+        runtime: { mode: 'validation_only_unsupported', unsupportedReasons: [] },
         tolerances: BRANCH_VALIDATION_TOLERANCES,
         missingEventClasses: [],
         frames: replayFrames,
+        sections: {
+            runtimeUnsupported: [],
+            importFidelity: [],
+            originalParity: [],
+            emulatedDivergence: [],
+        },
         summary: summarizeReplayValidation(replayFrames),
     };
 }
+
+function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCode): ReplayValidationWarning | undefined {
+    switch (reasonCode) {
+        case 'unsupported_schema_version':
+            return { code: 'unsupported_schema_version', message: 'Runtime replay supports only schema v2 logs.' };
+        case 'missing_replay_frames':
+            return { code: 'missing_replay_frames', message: 'Runtime replay requires at least one determine-basal frame.' };
+        case 'missing_replay_seed':
+            return { code: 'missing_replay_seed', message: 'Runtime replay requires an imported replay seed.' };
+        case 'missing_seed_history':
+            return { code: 'missing_seed_history', message: 'Replay seed history is missing or incomplete.' };
+        case 'missing_seed_history24':
+            return { code: 'missing_seed_history24', message: '24h replay seed history is missing or incomplete.' };
+        case 'missing_seed_current_temp':
+            return { code: 'missing_seed_current_temp', message: 'Replay seed current temp is missing.' };
+        case 'missing_seed_basalprofile':
+            return { code: 'missing_seed_basalprofile', message: 'Replay basal profile is missing or incomplete.' };
+        case 'seed_event_conflict':
+            return { code: 'seed_event_conflict', message: 'Replay seed conflicts with top-level canonical events.' };
+        case 'seed_contract_invalid':
+            return { code: 'seed_contract_invalid', message: 'Replay seed failed runtime contract validation.' };
+        default:
+            return undefined;
+    }
+}
+
+const ELIGIBILITY_FIDELITY_CODES = new Set([
+    'missing_seed_history',
+    'missing_history24',
+    'missing_basal_profile',
+    'missing_current_temp_anchor',
+]);
+
+const IMPORT_FIDELITY_WARNING_BY_CODE = {
+    missing_seed_history: { code: 'missing_seed_history', message: 'Replay seed history is missing or incomplete.' },
+    missing_history24: { code: 'missing_history24', message: '24h replay history is missing or incomplete.' },
+    missing_basal_profile: { code: 'missing_basal_profile', message: 'Replay basal profile is missing or incomplete.' },
+    partial_temp_coverage: { code: 'partial_temp_coverage', message: 'Temp basal replay coverage is partial and may affect fidelity.' },
+} as const satisfies Partial<Record<string, ReplayValidationWarning>>;
 
 export function summarizeReplayValidation(frames: readonly ReplayValidationFrame[]): ReplayValidationSummary {
     const bgMean = { total: 0, count: 0 };
@@ -156,6 +206,7 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
     let loggedFrameCount = 0;
     let originalWithinToleranceCount = 0;
     let firstOriginalDriftTime: number | undefined;
+    let emulatedBranchFrameCount = 0;
     let emulatedDivergenceFrameCount = 0;
     let firstEmulatedDivergenceTime: number | undefined;
     let maxAbsEventualBgDelta = 0;
@@ -178,13 +229,28 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
             }
         }
 
-        if (frame.emulatedVsOriginal && !frame.emulatedVsOriginal.matched) {
-            emulatedDivergenceFrameCount += 1;
-            if (firstEmulatedDivergenceTime === undefined) {
-                firstEmulatedDivergenceTime = frame.time;
+        if (frame.emulated) {
+            emulatedBranchFrameCount += 1;
+            if (frame.emulatedVsOriginal && !frame.emulatedVsOriginal.matched) {
+                emulatedDivergenceFrameCount += 1;
+                if (firstEmulatedDivergenceTime === undefined) {
+                    firstEmulatedDivergenceTime = frame.time;
+                }
             }
         }
     }
+
+    const parityStatus: ReplayParityStatus = loggedFrameCount === 0
+        ? 'no_logged_results'
+        : firstOriginalDriftTime === undefined
+            ? 'exact_parity'
+            : 'drift_detected';
+
+    const emulationStatus: ReplayEmulationStatus = emulatedBranchFrameCount === 0
+        ? 'not_run'
+        : emulatedDivergenceFrameCount === 0
+            ? 'aligned_with_original'
+            : 'diverged_from_original';
 
     return {
         totalFrames: frames.length,
@@ -199,33 +265,42 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
         maxAbsDurationDelta: maxDeltaFromValidation(frames, (deltas) => deltas.duration),
         maxAbsUnitsDelta: maxDeltaFromValidation(frames, (deltas) => deltas.units),
         maxAbsVariableSensDelta: maxDeltaFromValidation(frames, (deltas) => deltas.variableSens),
+        parityStatus,
         firstOriginalDriftTime,
+        emulationStatus,
         emulatedDivergenceFrameCount,
         firstEmulatedDivergenceTime,
         warnings: [],
     };
 }
 
-export function collectFidelityWarnings(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationWarning[] {
-    const warnings: ReplayValidationWarning[] = [];
-    const codes = new Set(report.fidelity.codes ?? []);
-    const summary = report.summary;
-
-    if (codes.has('missing_seed_history')) {
-        warnings.push({ code: 'missing_seed_history', message: 'Replay seed history is missing or incomplete.' });
+function collectRuntimeUnsupportedWarnings(report: ReplayValidationReport): ReplayValidationWarning[] {
+    if (report.runtime.mode !== 'validation_only_unsupported') {
+        return [];
     }
 
-    if (codes.has('missing_history24')) {
-        warnings.push({ code: 'missing_history24', message: '24h replay history is missing or incomplete.' });
+    const warnings: ReplayValidationWarning[] = [
+        { code: 'runtime_replay_unsupported', message: 'Runtime replay did not execute for this log.' },
+    ];
+
+    for (const reason of report.runtime.unsupportedReasons) {
+        const mapped = mapRuntimeReasonToWarning(reason.code);
+        if (mapped) {
+            warnings.push(mapped);
+        }
     }
 
-    if (codes.has('missing_basalprofile')) {
-        warnings.push({ code: 'missing_basalprofile', message: 'Replay basal profile is missing or incomplete.' });
-    }
+    return dedupeWarnings(warnings);
+}
 
-    if (codes.has('partial_temp_coverage')) {
-        warnings.push({ code: 'partial_temp_coverage', message: 'Temp basal replay coverage is partial and may affect fidelity.' });
-    }
+function collectImportFidelityWarnings(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationWarning[] {
+    const warnings: ReplayValidationWarning[] = report.runtime.mode === 'exact_replay_supported'
+        ? (report.fidelity.codes ?? [])
+            .flatMap((code) => {
+                const warning = IMPORT_FIDELITY_WARNING_BY_CODE[code as keyof typeof IMPORT_FIDELITY_WARNING_BY_CODE];
+                return warning ? [warning] : [];
+            })
+        : [];
 
     for (const eventClass of report.missingEventClasses) {
         warnings.push({
@@ -233,6 +308,28 @@ export function collectFidelityWarnings(parsedLog: ParsedAnalysisLog, report: Re
             message: eventClass === 'bolus' ? 'No bolus replay events were imported.' : 'No temp basal replay events were imported.',
         });
     }
+
+    const diagnosticWarnings = parsedLog.diagnostics
+        .filter((diagnostic) => diagnostic.severity === 'warning')
+        .filter((diagnostic) => !(report.runtime.mode === 'validation_only_unsupported' && ELIGIBILITY_FIDELITY_CODES.has(diagnostic.code)))
+        .map((diagnostic) => diagnostic.message);
+
+    return dedupeWarnings([
+        ...warnings,
+        ...dedupeStrings(diagnosticWarnings).slice(0, 3).map((message, index) => ({
+            code: `import_warning_${index + 1}`,
+            message,
+        })),
+    ]);
+}
+
+function collectOriginalParityWarnings(report: ReplayValidationReport): ReplayValidationWarning[] {
+    if (report.runtime.mode !== 'exact_replay_supported') {
+        return [];
+    }
+
+    const warnings: ReplayValidationWarning[] = [];
+    const summary = report.summary;
 
     if (summary.loggedFrameCount === 0) {
         warnings.push({ code: 'no_logged_results', message: 'No logged determine-basal outputs were available for original replay validation.' });
@@ -252,24 +349,42 @@ export function collectFidelityWarnings(parsedLog: ParsedAnalysisLog, report: Re
         });
     }
 
-    if (summary.emulatedDivergenceFrameCount > 0) {
+    return dedupeWarnings(warnings);
+}
+
+function collectEmulatedDivergenceWarnings(report: ReplayValidationReport): ReplayValidationWarning[] {
+    const warnings: ReplayValidationWarning[] = [];
+
+    if (report.summary.emulatedDivergenceFrameCount > 0) {
         warnings.push({
             code: 'emulated_divergence_detected',
             message: 'Emulated branch diverges from original replay after the override point.',
         });
     }
 
-    const diagnosticWarnings = parsedLog.diagnostics
-        .filter((diagnostic) => diagnostic.severity === 'warning')
-        .map((diagnostic) => diagnostic.message);
+    return dedupeWarnings(warnings);
+}
 
-    return dedupeWarnings([
-        ...warnings,
-        ...dedupeStrings(diagnosticWarnings).slice(0, 3).map((message, index) => ({
-            code: `import_warning_${index + 1}`,
-            message,
-        })),
-    ]);
+function buildValidationSections(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationSections {
+    return {
+        runtimeUnsupported: collectRuntimeUnsupportedWarnings(report),
+        importFidelity: collectImportFidelityWarnings(parsedLog, report),
+        originalParity: collectOriginalParityWarnings(report),
+        emulatedDivergence: collectEmulatedDivergenceWarnings(report),
+    };
+}
+
+function formatSectionHeading(key: keyof ReplayValidationSections): string {
+    switch (key) {
+        case 'runtimeUnsupported':
+            return 'Runtime unsupported';
+        case 'importFidelity':
+            return 'Import fidelity';
+        case 'originalParity':
+            return 'Original parity';
+        case 'emulatedDivergence':
+            return 'Emulated divergence';
+    }
 }
 
 export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, results: readonly EmulationResult[]): ReplayValidationReport {
@@ -277,16 +392,34 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
     const missingEventClasses = getMissingEventClasses(parsedLog);
     const summary = summarizeReplayValidation(report.frames);
 
-    const hydratedReport: ReplayValidationReport = {
-        ...report,
-        fidelity: parsedLog.fidelitySummary,
-        missingEventClasses,
-        summary,
+    const summaryWithRuntimeStatus: ReplayValidationSummary = {
+        ...summary,
+        parityStatus: parsedLog.replayRuntime.mode === 'validation_only_unsupported' ? 'runtime_unsupported' : summary.parityStatus,
     };
 
-    hydratedReport.summary = {
-        ...summary,
-        warnings: collectFidelityWarnings(parsedLog, hydratedReport),
+    const baseReport: ReplayValidationReport = {
+        ...report,
+        fidelity: parsedLog.fidelitySummary,
+        runtime: parsedLog.replayRuntime,
+        missingEventClasses,
+        sections: report.sections,
+        summary: summaryWithRuntimeStatus,
+    };
+
+    const sections = buildValidationSections(parsedLog, baseReport);
+
+    const hydratedReport: ReplayValidationReport = {
+        ...baseReport,
+        sections,
+        summary: {
+            ...summaryWithRuntimeStatus,
+            warnings: dedupeWarnings([
+                ...sections.runtimeUnsupported,
+                ...sections.importFidelity,
+                ...sections.originalParity,
+                ...sections.emulatedDivergence,
+            ]),
+        },
     };
 
     return hydratedReport;
@@ -302,6 +435,27 @@ export function formatValidationTime(time: number | undefined): string | undefin
 
 export function summarizeValidationWarnings(report: ReplayValidationReport): string[] {
     return dedupeStrings(report.summary.warnings.map((warning) => warning.message));
+}
+
+export function formatValidationSections(report: ReplayValidationReport): string[] {
+    const orderedSections: (keyof ReplayValidationSections)[] = [
+        'runtimeUnsupported',
+        'importFidelity',
+        'originalParity',
+        'emulatedDivergence',
+    ];
+
+    return orderedSections.flatMap((sectionKey) => {
+        const warnings = report.sections[sectionKey];
+        if (warnings.length === 0) {
+            return [];
+        }
+
+        return [
+            `${formatSectionHeading(sectionKey)}:`,
+            ...warnings.map((warning) => `- [${warning.code}] ${warning.message}`),
+        ];
+    });
 }
 
 export function getLoggedOutcomeCount(frames: readonly ReplayValidationFrame[]): number {

@@ -179,6 +179,8 @@ export type LoggedDetermineBasalOutcome = Partial<Omit<DetermineBasalResult, 'de
 export type DetermineBasalResultWithTime = DetermineBasalResult & {
     currentTime: Date;
     is_mg_dl: boolean;
+    effectiveBasalRate?: number;
+    effectiveBasalDuration?: number;
 }
 
 export type PredBGs = {
@@ -222,17 +224,34 @@ export type ReplayFidelity = {
     coverage?: ReplayFidelityCoverage;
 }
 
-export type ReplaySeedSource = 'imported-replay-seed' | 'derived-from-log' | 'fixture' | (string & {});
+export type ReplayRuntimeMode = 'exact_replay_supported' | 'validation_only_unsupported';
+
+export type ReplayRuntimeUnsupportedReasonCode =
+    | 'unsupported_schema_version'
+    | 'missing_replay_frames'
+    | 'missing_replay_seed'
+    | 'missing_seed_history'
+    | 'missing_seed_history24'
+    | 'missing_seed_current_temp'
+    | 'missing_seed_basalprofile'
+    | 'seed_event_conflict'
+    | 'seed_contract_invalid';
+
+export type ReplayRuntimeUnsupportedReason = {
+    code: ReplayRuntimeUnsupportedReasonCode;
+    message: string;
+};
+
+export type ReplaySeedSource = 'imported-replay-seed' | 'fixture' | (string & {});
 
 export type ReplayCoverageState = 'complete' | 'partial' | 'missing' | 'unknown';
 
 export type ReplayFidelityCode =
     | 'missing_seed_history'
     | 'missing_history24'
-    | 'missing_basalprofile'
+    | 'missing_basal_profile'
     | 'missing_current_temp_anchor'
     | 'partial_temp_coverage'
-    | 'used_inferred_events'
     | 'duplicate_events_detected'
     | 'invalid_timestamp_normalized'
     | 'glucose_status_approximated';
@@ -257,7 +276,7 @@ export type ReplayDiagnostic = {
 
 export type ReplayEventBucket = 'seed.history' | 'seed.history24' | 'top_level';
 
-export type ReplayEventSource = 'replay.seed.history' | 'replay.seed.history24' | 'treatment.bolus' | 'treatment.temp_basal' | 'derived';
+export type ReplayEventSource = 'replay.seed.history' | 'replay.seed.history24' | 'treatment.bolus' | 'treatment.temp_basal';
 
 export type ReplayEventProvenance = {
     source: ReplayEventSource;
@@ -316,12 +335,39 @@ export type ParsedAnalysisLog = {
     frames: ReplayFrame[];
     steps: DetermineBasalData[];
     bolusData: BolusData[];
-    events: ReplayHistoryItem[];
     canonicalEvents: ReplayCanonicalEvent[];
     diagnostics: ReplayDiagnostic[];
     replaySeed?: ReplaySeed;
     fidelitySummary: ReplayFidelity;
+    replayRuntime: ReplayRuntimeContractResult;
 }
+
+export type ReplayRuntimeSeed = {
+    history: ReplayHistoryItem[];
+    history24: ReplayHistoryItem[];
+    currentTemp: CurrentTemp;
+    basalprofile: BasalRate[];
+    source?: ReplaySeedSource;
+};
+
+export type ReplayRuntimeContract = {
+    schemaVersion: 2;
+    frames: ReplayFrame[];
+    seed: ReplayRuntimeSeed;
+    events: ReplayCanonicalEvent[];
+    diagnostics: ReplayDiagnostic[];
+};
+
+export type ReplayRuntimeContractResult =
+    | {
+        mode: 'exact_replay_supported';
+        unsupportedReasons: [];
+        contract: ReplayRuntimeContract;
+    }
+    | {
+        mode: 'validation_only_unsupported';
+        unsupportedReasons: ReplayRuntimeUnsupportedReason[];
+    };
 
 export type ReplayBolusTreatment = {
     _type: 'Bolus';
@@ -405,12 +451,10 @@ export type BranchGlucoseState = {
 export type ReplayTimelineTreatmentPayload = {
     historyItem: ReplayHistoryItem;
     canonicalEvent?: ReplayCanonicalEvent;
-    frameIndex?: number;
-    reason?: string;
 };
 
 export type ReplayTimelineTreatmentEntry = {
-    kind: 'treatment' | 'inferred-treatment';
+    kind: 'loop_controlled_dosing';
     time: number;
     ingestOrder: number;
     source: string;
@@ -418,22 +462,18 @@ export type ReplayTimelineTreatmentEntry = {
     payload: ReplayTimelineTreatmentPayload;
 };
 
-export type ReplayTimelineCheckpointEntry = {
-    kind: 'checkpoint';
+export type ReplayFixedNonLoopEventEntry = {
+    kind: 'fixed_non_loop_event';
     time: number;
-    ingestOrder: number;
     source: string;
-    payload: {
-        frameIndex: number;
-        frame: ReplayFrame;
-    };
+    payload: unknown;
 };
 
-export type ReplayTimelineEntry = ReplayTimelineTreatmentEntry | ReplayTimelineCheckpointEntry;
+export type ReplayTimelineEntry = ReplayTimelineTreatmentEntry;
 
 export type ReplayTimeline = {
-    entries: ReplayTimelineEntry[];
-    checkpointIndices: number[];
+    loopControlledEntries: ReplayTimelineEntry[];
+    fixedNonLoopEntries: ReplayFixedNonLoopEventEntry[];
 };
 
 export type BranchValidationDelta = {
@@ -465,10 +505,34 @@ export type BranchValidation = {
 
 export type ReplayEventClass = 'bolus' | 'temp_basal';
 
+export type ReplayExecutionMode = 'parity' | 'counterfactual';
+
+export type ReplayTreatmentSummary = {
+    type: ReplayEventClass;
+    timestamp: number;
+    amount?: number;
+    rate?: number;
+    duration?: number;
+};
+
+export type ReplayTreatmentStoreCounts = {
+    bolus: number;
+    tempBasal: number;
+};
+
 export type ReplayValidationWarningCode =
+    | 'unsupported_schema_version'
+    | 'missing_replay_frames'
+    | 'missing_replay_seed'
     | 'missing_seed_history'
+    | 'missing_seed_history24'
+    | 'missing_seed_current_temp'
+    | 'missing_seed_basalprofile'
+    | 'missing_basal_profile'
+    | 'seed_event_conflict'
+    | 'seed_contract_invalid'
+    | 'runtime_replay_unsupported'
     | 'missing_history24'
-    | 'missing_basalprofile'
     | 'partial_temp_coverage'
     | 'missing_bolus_events'
     | 'missing_temp_basal_events'
@@ -480,6 +544,17 @@ export type ReplayValidationWarningCode =
 export type ReplayValidationWarning = {
     code: ReplayValidationWarningCode | (string & {});
     message: string;
+};
+
+export type ReplayParityStatus = 'runtime_unsupported' | 'no_logged_results' | 'exact_parity' | 'drift_detected';
+
+export type ReplayEmulationStatus = 'not_run' | 'aligned_with_original' | 'diverged_from_original';
+
+export type ReplayValidationSections = {
+    runtimeUnsupported: ReplayValidationWarning[];
+    importFidelity: ReplayValidationWarning[];
+    originalParity: ReplayValidationWarning[];
+    emulatedDivergence: ReplayValidationWarning[];
 };
 
 export type ReplayValidationFrame = {
@@ -504,7 +579,9 @@ export type ReplayValidationSummary = {
     maxAbsDurationDelta: number;
     maxAbsUnitsDelta: number;
     maxAbsVariableSensDelta: number;
+    parityStatus: ReplayParityStatus;
     firstOriginalDriftTime?: number;
+    emulationStatus: ReplayEmulationStatus;
     emulatedDivergenceFrameCount: number;
     firstEmulatedDivergenceTime?: number;
     warnings: ReplayValidationWarning[];
@@ -512,23 +589,54 @@ export type ReplayValidationSummary = {
 
 export type ReplayValidationReport = {
     fidelity: ReplayFidelity;
+    runtime: ReplayRuntimeContractResult;
     tolerances: BranchValidationTolerances;
     missingEventClasses: ReplayEventClass[];
     frames: ReplayValidationFrame[];
+    sections: ReplayValidationSections;
     summary: ReplayValidationSummary;
 };
 
+export type ReplayStateFootprint = {
+    treatmentStoreCount: number;
+    treatmentStoreCounts: ReplayTreatmentStoreCounts;
+    appliedTreatmentCount: number;
+    loggedLoopDosingApplicationCount: number;
+    latestAppliedTreatment?: ReplayTreatmentSummary;
+    validationCount: number;
+    glucoseSampleCount: number;
+    activeTempRate?: number;
+    activeTempDuration?: number;
+    firstPostSplitEmittedTreatment?: ReplayTreatmentSummary;
+    fixedNonLoopEventApplicationCount: number;
+};
+
+export type ReplayResultDiagnostics = {
+    executionMode?: ReplayExecutionMode;
+    originalState: ReplayStateFootprint;
+    emulatedState: ReplayStateFootprint;
+    emulatedBranchExecuted: boolean;
+    emulatedHistoryGrowthCount: number;
+    originalEffectiveBasalRate?: number;
+    emulatedEffectiveBasalRate?: number;
+    originalPostSplitLoggedLoopDosingApplicationCount: number;
+    emulatedPostSplitLoggedLoopDosingApplicationCount: number;
+    splitCloneCount: number;
+    postSplitOriginalToEmulatedSyncCount: number;
+};
+
 export type ReplayBranchState = {
-    timelineIndex: number;
     lastProcessedTime?: number;
     activeTemp?: CurrentTemp;
     treatmentStore: ReplayHistoryItem[];
     appliedTreatments: ReplayTimelineTreatmentEntry[];
+    loggedLoopDosingApplicationCount: number;
     validation: BranchValidation[];
-    seed: ReplaySeed;
-    usedInferredEvents: number;
+    seed: ReplayRuntimeSeed;
     hasEmulatedDosingHistory: boolean;
     glucoseState: BranchGlucoseState;
+    firstPostSplitEmittedTreatment?: ReplayTreatmentSummary;
+    fixedNonLoopEventApplicationCount: number;
 };
 
 export type InsulinSnapshot = {
@@ -555,6 +663,7 @@ export type EmulationResult = {
     emulated?: EmulationBranch;
     derived?: BgReplayState;
     fidelity: ReplayFidelity;
+    diagnostics?: ReplayResultDiagnostics;
 }
 
    //We don't want to override anything accidentally so we only override the values we expose for editing.

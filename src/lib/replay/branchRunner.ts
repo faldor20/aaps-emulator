@@ -1,6 +1,6 @@
 import { determineBasal, determineBasalUseProfileUnits } from '../aaps/determineBasal';
 import { calculateCanonicalReplayIob } from '../kmp/calcEngine';
-import { appendReplayHistory, buildReplayHistory, resolveBasalProfile, resolveCurrentTempFromHistory } from '../replayHistory';
+import { appendReplayHistory, buildReplayHistory, getReplayHistoryItemTimestamp, mergeReplayHistorySorted, resolveBasalProfile, resolveCurrentTempFromHistory } from '../replayHistory';
 import { compareLoggedAndReplayed } from './branchComparison';
 import { getTimelineSliceBetween } from './timeline';
 import { applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, updateOriginalGlucoseState } from './glucoseReplay';
@@ -21,8 +21,11 @@ import type {
     ReplayFidelity,
     ReplayFrame,
     ReplayHistoryItem,
-    ReplaySeed,
+    ReplayStateFootprint,
+    ReplayTreatmentStoreCounts,
+    ReplayTreatmentSummary,
     ReplayTimelineEntry,
+    ReplayRuntimeSeed,
 } from '../types';
 
 type RunBranchFrameInput = {
@@ -59,6 +62,82 @@ function buildOverrideProfile(stepProfile: AutoISFProfile, overrideProfile: Over
     return overrideProfile ? { ...stepProfile, ...overrideProfile } : stepProfile;
 }
 
+function isTempBasalTreatment(item: ReplayHistoryItem): item is Extract<ReplayHistoryItem, { eventType: 'Temp Basal' }> {
+    return 'eventType' in item && item.eventType === 'Temp Basal';
+}
+
+function toTreatmentSummary(item: ReplayHistoryItem): ReplayTreatmentSummary {
+    if (isTempBasalTreatment(item)) {
+        return {
+            type: 'temp_basal',
+            timestamp: getReplayHistoryItemTimestamp(item),
+            rate: item.rate,
+            duration: item.duration,
+        };
+    }
+
+    return {
+        type: 'bolus',
+        timestamp: getReplayHistoryItemTimestamp(item),
+        amount: item.amount,
+    };
+}
+
+function countTreatments(items: readonly ReplayHistoryItem[]): ReplayTreatmentStoreCounts {
+    let bolus = 0;
+    let tempBasal = 0;
+
+    for (const item of items) {
+        if (isTempBasalTreatment(item)) {
+            tempBasal += 1;
+        } else {
+            bolus += 1;
+        }
+    }
+
+    return { bolus, tempBasal };
+}
+
+function cloneHistoryItem(item: ReplayHistoryItem): ReplayHistoryItem {
+    return isTempBasalTreatment(item)
+        ? { ...item }
+        : { ...item };
+}
+
+function cloneTimelineEntry(entry: ReplayTimelineEntry): ReplayTimelineEntry {
+    return {
+        ...entry,
+        payload: {
+            ...entry.payload,
+            historyItem: cloneHistoryItem(entry.payload.historyItem),
+            canonicalEvent: entry.payload.canonicalEvent,
+        },
+    };
+}
+
+function cloneValidation(validation: BranchValidation): BranchValidation {
+    return {
+        ...validation,
+        deltas: { ...validation.deltas },
+        reasons: [...validation.reasons],
+    };
+}
+
+function cloneGlucoseState(glucoseState: BranchGlucoseState): BranchGlucoseState {
+    return {
+        ...glucoseState,
+        samples: glucoseState.samples.map((sample) => ({ ...sample })),
+        latest: glucoseState.latest ? { ...glucoseState.latest } : undefined,
+        lastDerivation: glucoseState.lastDerivation
+            ? {
+                glucoseStatus: { ...glucoseState.lastDerivation.glucoseStatus },
+                reasons: [...glucoseState.lastDerivation.reasons],
+            }
+            : undefined,
+        approximationReasons: [...glucoseState.approximationReasons],
+    };
+}
+
 export function shouldContinueOverride(previousStep: DetermineBasalData | undefined, currentStep: DetermineBasalData, overrideProfile: OverrideProfile | undefined): boolean {
     if (!previousStep || !overrideProfile) {
         return true;
@@ -89,10 +168,6 @@ function generateIobFromHistory(
     history: ReplayHistoryItem[],
     seedBasalProfile?: BasalRate[],
 ): IobData {
-    if (history.length === 0) {
-        return step.iobData;
-    }
-
     return calculateCanonicalReplayIob(
         new Date(currentTime),
         {
@@ -111,10 +186,23 @@ function generateIobFromHistory(
 }
 
 function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof determineBasalUseProfileUnits>, iobData: IobData, fidelity: ReplayFidelity, validation: BranchValidation): EmulationBranch {
+    const hasNewTemp = result.rate !== undefined && result.duration !== undefined && result.duration > 0;
+    const hasActiveTemp = step.currentTemp.duration > 0;
+
     return {
         ...result,
         currentTime: new Date(step.currentTime),
         is_mg_dl: !isMmolUnits(step.profile.out_units),
+        effectiveBasalRate: hasNewTemp
+            ? result.rate
+            : hasActiveTemp
+                ? step.currentTemp.rate
+                : step.profile.current_basal,
+        effectiveBasalDuration: hasNewTemp
+            ? result.duration
+            : hasActiveTemp
+                ? step.currentTemp.duration
+                : 0,
         insulin: {
             iob: iobData[0]?.iob ?? 0,
             activity: iobData[0]?.activity ?? 0,
@@ -125,23 +213,56 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
     };
 }
 
-export function createInitialBranchState(seed: ReplaySeed): ReplayBranchState {
+export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchState {
     return {
-        timelineIndex: 0,
         lastProcessedTime: undefined,
         activeTemp: seed.currentTemp,
-        treatmentStore: [],
+        treatmentStore: [...seed.history],
         appliedTreatments: [],
+        loggedLoopDosingApplicationCount: 0,
         validation: [],
         seed,
-        usedInferredEvents: 0,
         hasEmulatedDosingHistory: false,
+        firstPostSplitEmittedTreatment: undefined,
+        fixedNonLoopEventApplicationCount: 0,
         glucoseState: {
             samples: [],
             mode: branchGlucoseReplayMode,
             seeded: false,
             approximationReasons: [],
         },
+    };
+}
+
+export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplayStateFootprint {
+    const latestAppliedTreatment = state.appliedTreatments[state.appliedTreatments.length - 1]?.payload.historyItem;
+
+    return {
+        treatmentStoreCount: state.treatmentStore.length,
+        treatmentStoreCounts: countTreatments(state.treatmentStore),
+        appliedTreatmentCount: state.appliedTreatments.length,
+        loggedLoopDosingApplicationCount: state.loggedLoopDosingApplicationCount,
+        latestAppliedTreatment: latestAppliedTreatment ? toTreatmentSummary(latestAppliedTreatment) : undefined,
+        validationCount: state.validation.length,
+        glucoseSampleCount: state.glucoseState.samples.length,
+        activeTempRate: state.activeTemp?.rate,
+        activeTempDuration: state.activeTemp?.duration,
+        firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment,
+        fixedNonLoopEventApplicationCount: state.fixedNonLoopEventApplicationCount,
+    };
+}
+
+export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
+    return {
+        ...state,
+        activeTemp: state.activeTemp ? { ...state.activeTemp } : undefined,
+        treatmentStore: state.treatmentStore.map(cloneHistoryItem),
+        appliedTreatments: state.appliedTreatments.map(cloneTimelineEntry),
+        validation: state.validation.map(cloneValidation),
+        glucoseState: cloneGlucoseState(state.glucoseState),
+        firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment
+            ? { ...state.firstPostSplitEmittedTreatment }
+            : undefined,
     };
 }
 
@@ -155,32 +276,43 @@ export function advanceBranchStateToTime(state: ReplayBranchState, timeline: Rep
 
     const slice = getTimelineSliceBetween(state.lastProcessedTime, frameTime, timeline);
     for (const entry of slice) {
-        if (entry.kind === 'inferred-treatment' && (_fidelity.level === 'exact' || (_mode === 'emulated' && nextState.hasEmulatedDosingHistory))) {
-            continue;
-        }
-
-        if (entry.kind === 'checkpoint') {
-            continue;
-        }
-
         nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
         nextState.appliedTreatments.push(entry);
-        if (entry.kind === 'inferred-treatment') {
-            nextState.usedInferredEvents += 1;
-        }
+        nextState.loggedLoopDosingApplicationCount += 1;
     }
 
     nextState.lastProcessedTime = frameTime;
-    nextState.timelineIndex = timeline.findIndex((entry) => entry.time > frameTime);
-    if (nextState.timelineIndex < 0) {
-        nextState.timelineIndex = timeline.length;
-    }
     nextState.activeTemp = resolveCurrentTempFromHistory(nextState.treatmentStore, state.seed.currentTemp ?? { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 }, frameTime);
+    return nextState;
+}
+
+export function applyTimelineEntriesToState(state: ReplayBranchState, entries: ReplayTimelineEntry[]): ReplayBranchState {
+    if (entries.length === 0) {
+        return state;
+    }
+
+    let nextState: ReplayBranchState = {
+        ...state,
+        treatmentStore: [...state.treatmentStore],
+        appliedTreatments: [...state.appliedTreatments],
+    };
+
+    for (const entry of entries) {
+        nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
+        nextState.appliedTreatments.push(entry);
+        nextState.loggedLoopDosingApplicationCount += 1;
+    }
+
+    nextState.activeTemp = nextState.lastProcessedTime === undefined
+        ? nextState.activeTemp
+        : resolveCurrentTempFromHistory(nextState.treatmentStore, nextState.seed.currentTemp ?? { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 }, nextState.lastProcessedTime);
+
     return nextState;
 }
 
 export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchState, insulinConfig: InsulinConfig, mode: ReplayBranchMode, overrideProfile?: OverrideProfile, glucoseState?: BranchGlucoseState): DetermineBasalData {
     const profile = buildOverrideProfile(frame.input.profile, mode === 'emulated' ? overrideProfile : undefined);
+    const insulinHistory = mergeReplayHistorySorted(state.seed.history24, state.treatmentStore);
     const fallbackCurrentTemp = state.seed.currentTemp ?? {
         temp: 'absolute',
         duration: 0,
@@ -197,7 +329,7 @@ export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchSta
         insulinAwareStep,
         insulinAwareStep.profile,
         frame.input.currentTime,
-        state.treatmentStore,
+        insulinHistory,
         state.seed.basalprofile,
     );
 
@@ -230,13 +362,15 @@ export function appendResultEvents(state: ReplayBranchState, historyItems: Repla
 }
 
 export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput {
-    let state = advanceBranchStateToTime(input.state, input.timeline, input.frame.input.currentTime, input.mode, input.fidelity);
+    let state = advanceBranchStateToTime(input.state, input.timeline, input.frame.timestamp, input.mode, input.fidelity);
     let glucoseState = input.glucoseStateOverride ?? state.glucoseState;
-    const shouldUseDerivedGlucose = input.mode === 'original' ? glucoseState.seeded : Boolean(glucoseState.lastDerivation);
+    const shouldRefreshFromCurrentFrame = input.glucoseStateOverride === undefined && glucoseState.seeded;
 
-    if (input.mode === 'original' && glucoseState.seeded) {
+    if (shouldRefreshFromCurrentFrame) {
         glucoseState = updateOriginalGlucoseState(glucoseState, input.frame.input.glucoseStatus, input.frame.input.profile.target_bg);
     }
+
+    const shouldUseDerivedGlucose = input.mode === 'original' ? glucoseState.seeded : Boolean(glucoseState.lastDerivation);
     const step = deriveBranchStepInput(
         input.frame,
         state,
@@ -249,6 +383,7 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     const displayResult = determineBasalUseProfileUnits(step);
     const validation = compareLoggedAndReplayed(input.frame.loggedResult, rawResult);
     const branch = createBranchResult(step, displayResult, step.iobData, input.fidelity, validation);
+    const replayedHistory = buildReplayHistory(rawResult, new Date(input.frame.input.currentTime));
 
     if (input.mode === 'original' && !shouldUseDerivedGlucose) {
         glucoseState = updateOriginalGlucoseState(glucoseState, input.frame.input.glucoseStatus, input.frame.input.profile.target_bg);
@@ -258,10 +393,12 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
         ...state,
         glucoseState,
         validation: [...state.validation, validation],
+        firstPostSplitEmittedTreatment: replayedHistory.length > 0
+            ? state.firstPostSplitEmittedTreatment ?? toTreatmentSummary(replayedHistory[0])
+            : state.firstPostSplitEmittedTreatment,
     };
 
     if (input.mode === 'emulated') {
-        const replayedHistory = buildReplayHistory(rawResult, new Date(input.frame.input.currentTime));
         state = appendResultEvents(state, replayedHistory);
         if (replayedHistory.length > 0) {
             state = {

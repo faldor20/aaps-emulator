@@ -20,7 +20,10 @@ data class IobProfile(
     val useCustomPeakTime: Boolean = false,
     val timezoneOffsetMinutes: Int = 0,
     val targetBg: Double = 100.0,
-    val outUnits: String = "mg/dL"
+    val outUnits: String = "mg/dL",
+    val autosensMax: Double = 1.2,
+    val highTempTargetRaisesSensitivity: Boolean = false,
+    val lowTempTargetLowersSensitivity: Boolean = false
 )
 
 @JsExport

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPredictionSelectionClick, resultDataSource, syncPredictionSelectionOverlay } from './charting';
+import { applyPredictionSelectionClick, main_chart_options, resultDataSource, syncPredictionSelectionOverlay } from './charting';
 import type { PredictionSelectionState } from './charting/prediction';
 import type { EmulationResult } from './types';
 
@@ -45,6 +45,7 @@ function makeReplayResult(timestamp: string): EmulationResult {
             IOB: 1,
             reason: '',
             autoISF_msg: '',
+            rate: 0.8,
             currentTime: new Date(timestamp),
             is_mg_dl: true,
             insulin: { iob: 1, activity: 0.01, bgi: -2.25 },
@@ -65,6 +66,7 @@ function makeReplayResult(timestamp: string): EmulationResult {
             IOB: 1.3,
             reason: '',
             autoISF_msg: '',
+            rate: 1.2,
             currentTime: new Date(timestamp),
             is_mg_dl: true,
             insulin: { iob: 1.3, activity: 0.013, bgi: -2.73 },
@@ -98,8 +100,11 @@ describe('resultDataSource', () => {
                 IOB: 1,
                 reason: '',
                 autoISF_msg: '',
+                rate: 0.75,
                 currentTime: new Date('2024-03-09T00:00:00Z'),
                 is_mg_dl: true,
+                effectiveBasalRate: 0.75,
+                effectiveBasalDuration: 30,
                 insulin: { iob: 1, activity: 0.01, bgi: -2.25 },
                 replayFidelity: { level: 'approximate', reasons: [] },
             },
@@ -118,8 +123,11 @@ describe('resultDataSource', () => {
                 IOB: 1.3,
                 reason: '',
                 autoISF_msg: '',
+                rate: 1.1,
                 currentTime: new Date('2024-03-09T00:00:00Z'),
                 is_mg_dl: true,
+                effectiveBasalRate: 1.1,
+                effectiveBasalDuration: 30,
                 insulin: { iob: 1.3, activity: 0.013, bgi: -2.73 },
                 replayFidelity: { level: 'approximate', reasons: [] },
             },
@@ -135,11 +143,25 @@ describe('resultDataSource', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.emulated_bg).toBe(118);
+        expect(mapped.emulated_bg).toBe(120);
+        expect(mapped.og_basal).toBe(0.75);
+        expect(mapped.emulated_basal).toBe(1.1);
         expect(mapped.emulated_iob).toBe(1.3);
         expect(mapped.emulated_eventualBG).toBe(128);
         expect(mapped.og_activity).toBe(0.01);
         expect(mapped.emulated_activity).toBe(0.013);
+    });
+
+    it('maps effective basal rates from replay branches', () => {
+        const row = makeReplayResult('2024-03-09T00:00:00Z');
+        row.og.effectiveBasalRate = 0.75;
+        row.emulated!.effectiveBasalRate = 1.1;
+
+        const dataset = resultDataSource([row]);
+        const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
+
+        expect(mapped.og_basal).toBe(0.75);
+        expect(mapped.emulated_basal).toBe(1.1);
     });
 
     it('keeps original-only rows safe for chart rendering', () => {
@@ -172,9 +194,179 @@ describe('resultDataSource', () => {
 
         expect(mapped.bg).toBe(115);
         expect(mapped.emulated_bg).toBeUndefined();
+        expect(mapped.og_basal).toBeUndefined();
+        expect(mapped.emulated_basal).toBeUndefined();
         expect(mapped.emulated_iob).toBeUndefined();
         expect(mapped.emulated_eventualBG).toBeUndefined();
         expect(mapped.emulated_activity).toBeUndefined();
+    });
+});
+
+describe('main_chart_options', () => {
+    it('adds basal step lines and scales the units axis for basal rates', () => {
+        const row = makeReplayResult('2024-03-09T00:00:00Z');
+        if (!row.emulated) {
+            throw new Error('expected emulated branch in fixture');
+        }
+        row.og.effectiveBasalRate = 1.4;
+        row.emulated.effectiveBasalRate = 2;
+        const chart = {
+            on() {
+                return undefined;
+            },
+        };
+
+        const options = main_chart_options({
+            results: [row],
+            bolusData: [],
+            chart: chart as never,
+            is_mg_dl: true,
+        });
+
+        const series = (options.series ?? []) as Array<Record<string, unknown>>;
+        const originalBasal = series.find((item) => item.id === 'og-basal-data');
+        const emulatedBasal = series.find((item) => item.id === 'emulated-basal-data');
+        const emulatedSmb = series.find((item) => item.id === 'emulated-smb-data');
+        const yAxes = (options.yAxis ?? []) as Array<Record<string, unknown>>;
+        const unitsAxis = yAxes.find((item) => item.id === 'units');
+
+        expect(originalBasal).toMatchObject({
+            name: 'Original Basal',
+            type: 'line',
+            step: 'end',
+            yAxisId: 'units',
+            datasetId: 'result-data',
+            encode: { x: 'time', y: 'og_basal' },
+        });
+        expect(emulatedBasal).toMatchObject({
+            name: 'Emulated Basal',
+            type: 'line',
+            step: 'end',
+            yAxisId: 'units',
+            datasetId: 'result-data',
+            encode: { x: 'time', y: 'emulated_basal' },
+            lineStyle: { type: 'dashed' },
+        });
+        expect(emulatedSmb).toMatchObject({
+            name: 'Emulated SMB',
+            type: 'scatter',
+            datasetId: 'emulated-smb-data',
+            yAxisId: 'units',
+        });
+        expect(unitsAxis).toMatchObject({
+            max: 2.6,
+        });
+        expect(series.map((item) => item.name)).toContain('Emulated SMB');
+    });
+
+    it('includes only emitted emulated SMB markers in the initial datasets', () => {
+        const first = makeReplayResult('2024-03-09T00:00:00Z');
+        const second = makeReplayResult('2024-03-09T00:05:00Z');
+        const third = makeReplayResult('2024-03-09T00:10:00Z');
+        if (!first.emulated || !second.emulated || !third.emulated) {
+            throw new Error('expected emulated branch in fixture');
+        }
+        first.emulated.units = 0.3;
+        first.emulated.deliverAt = new Date('2024-03-09T00:00:00Z');
+        second.emulated.units = 0;
+        second.emulated.deliverAt = new Date('2024-03-09T00:05:00Z');
+        third.emulated.units = 0.15;
+        third.emulated.deliverAt = new Date('2024-03-09T00:10:00Z');
+        const chart = {
+            on() {
+                return undefined;
+            },
+        };
+
+        const options = main_chart_options({
+            results: [first, second, third],
+            bolusData: [],
+            chart: chart as never,
+            is_mg_dl: true,
+        });
+
+        const datasets = (options.dataset ?? []) as Array<{ id?: string; source?: Array<Record<string, unknown>> }>;
+        const emulatedSmbDataset = datasets.find((dataset) => dataset.id === 'emulated-smb-data');
+
+        expect(emulatedSmbDataset?.source).toEqual([
+            {
+                time: '2024-03-09T00:00:00.000Z',
+                units: 0.3,
+            },
+            {
+                time: '2024-03-09T00:10:00.000Z',
+                units: 0.15,
+            },
+        ]);
+    });
+
+    it('plots effective basal rates from replay diagnostics across frames', () => {
+        const first = makeReplayResult('2024-03-09T00:00:00Z');
+        const second = makeReplayResult('2024-03-09T00:05:00Z');
+        first.og.effectiveBasalRate = 0.75;
+        first.emulated!.effectiveBasalRate = 1.1;
+        second.og.effectiveBasalRate = 0.6;
+        second.emulated!.effectiveBasalRate = 0.9;
+
+        const dataset = resultDataSource([first, second]);
+        const source = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
+
+        expect(source.map((row) => row.og_basal)).toEqual([0.75, 0.6]);
+        expect(source.map((row) => row.emulated_basal)).toEqual([1.1, 0.9]);
+    });
+
+    it('prefers newly issued temp basal rates over the carried current temp', () => {
+        const row = makeReplayResult('2024-03-09T00:00:00Z');
+        row.og.effectiveBasalRate = 2.0;
+        row.emulated!.effectiveBasalRate = 2.4;
+
+        const dataset = resultDataSource([row]);
+        const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
+
+        expect(mapped.og_basal).toBe(2.0);
+        expect(mapped.emulated_basal).toBe(2.4);
+    });
+
+    it('keeps emulated basal populated across frames while an active temp continues', () => {
+        const commandFrame = makeReplayResult('2024-03-09T00:00:00Z');
+        const carriedFrame = makeReplayResult('2024-03-09T00:05:00Z');
+        if (!commandFrame.emulated || !carriedFrame.emulated) {
+            throw new Error('expected emulated branch in fixture');
+        }
+
+        commandFrame.og.rate = 0.75;
+        commandFrame.og.duration = 30;
+        commandFrame.og.effectiveBasalRate = 0.75;
+        commandFrame.emulated.rate = 1.1;
+        commandFrame.emulated.duration = 30;
+        commandFrame.emulated.effectiveBasalRate = 1.1;
+
+        carriedFrame.og.rate = undefined;
+        carriedFrame.og.duration = undefined;
+        carriedFrame.og.effectiveBasalRate = 0.75;
+        carriedFrame.emulated.rate = undefined;
+        carriedFrame.emulated.duration = undefined;
+        carriedFrame.emulated.effectiveBasalRate = 1.1;
+
+        const chart = {
+            on() {
+                return undefined;
+            },
+        };
+
+        const options = main_chart_options({
+            results: [commandFrame, carriedFrame],
+            bolusData: [],
+            chart: chart as never,
+            is_mg_dl: true,
+        });
+
+        const datasets = (options.dataset ?? []) as Array<{ id?: string; source?: Array<Record<string, unknown>> }>;
+        const resultDataset = datasets.find((dataset) => dataset.id === 'result-data');
+        const source = resultDataset?.source ?? [];
+
+        expect(source.map((row) => row.og_basal)).toEqual([0.75, 0.75]);
+        expect(source.map((row) => row.emulated_basal)).toEqual([1.1, 1.1]);
     });
 });
 

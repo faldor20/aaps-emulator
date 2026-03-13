@@ -33,43 +33,54 @@ function makeLabelwithStalk(label: string, width: number, stalkLength: number) {
     const stalk = '|\n'.padStart(width/2-1,' ').repeat(stalkLength);
     return `${stalk}${label}`;
 }
-function setAdjustedSmbs(chart:EChartsType,results: readonly EmulationResult[]) {
-    const smb_data = results.filter(b => (b.emulated?.units??0)>0).map(b => ({ time: b.emulated?.deliverAt.toISOString(), units: b.emulated?.units }));
-    console.log("adjusted smb_data",smb_data);
-    chart.setOption({
-        dataset: [
-            {
-                dimensions: ['time', { name: 'units', type: 'number' }],
-                id: "adjusted-smb-data",
-                source: smb_data
-            }
-        ],
-        series: [
-            {
-                id: "adjusted-smb-data",
-                name: 'Adjusted SMB',
-                type: 'scatter',
-                symbol: 'triangle',
-                color: 'lightblue',
-                symbolSize: function (data:any) {
-                    return Math.min(20, 5 + data.units * 20); // Scale between 5 and 20
-                },
-                encode: {
-                    x: 'time',
-                    y: 'units',
-                },
-                yAxisId: 'units',
-                datasetId: "adjusted-smb-data",
-                label: {
-                    show: true,
-                    formatter: makeLabelwithStalk('{@units} U', 10, 12),
-                    position: 'below',
-                    color: '#29a674',
 
-                    
-                }
-            }
-        ]
+function buildEmulatedSmbDataset(results: readonly EmulationResult[]) {
+    return results
+        .filter((result) => (result.emulated?.units ?? 0) > 0)
+        .map((result) => ({
+            time: new Date(result.emulated!.deliverAt).toISOString(),
+            units: result.emulated!.units,
+        }));
+}
+
+function emulatedSmbDataset(results: readonly EmulationResult[]): DatasetOption {
+    return {
+        dimensions: ['time', { name: 'units', type: 'number' }],
+        id: 'emulated-smb-data',
+        source: buildEmulatedSmbDataset(results),
+    };
+}
+
+function emulatedSmbSeries(): SeriesOption {
+    return {
+        id: 'emulated-smb-data',
+        name: 'Emulated SMB',
+        type: 'scatter',
+        symbol: 'triangle',
+        color: '#29a674',
+        symbolSize: function (data: any) {
+            return Math.min(20, 5 + data.units * 20);
+        },
+        encode: {
+            x: 'time',
+            y: 'units',
+        },
+        yAxisId: 'units',
+        datasetId: 'emulated-smb-data',
+        z: 101,
+        label: {
+            show: true,
+            formatter: makeLabelwithStalk('{@units} U', 10, 12),
+            position: 'bottom',
+            color: '#29a674',
+        }
+    };
+}
+
+function setAdjustedSmbs(chart:EChartsType,results: readonly EmulationResult[]) {
+    chart.setOption({
+        dataset: [emulatedSmbDataset(results)],
+        series: [emulatedSmbSeries()]
     });
 }
 
@@ -162,6 +173,8 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
         time: r.og.currentTime.toISOString(),
         bg: r.og.bg,
         emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
+        og_basal: r.og.effectiveBasalRate,
+        emulated_basal: r.emulated?.effectiveBasalRate,
         iob: r.og.insulin.iob,
         emulated_iob: r.emulated?.insulin.iob,
         og_activity: r.og.insulin.activity,
@@ -175,7 +188,7 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
 
     return {
 
-        dimensions: ['time', { name: 'bg', type: 'number' }, { name: 'emulated_bg', type: 'number' }, { name: 'iob', type: 'number' }, { name: 'emulated_iob', type: 'number' }, { name: 'og_activity', type: 'number' }, { name: 'emulated_activity', type: 'number' }, { name: 'activity_delta', type: 'number' },{ name: 'target', type: 'number' }, { name: 'eventualBG', type: 'number' }, { name: 'emulated_eventualBG', type: 'number' }, { name: 'bg_offset', type: 'number' }],
+        dimensions: ['time', { name: 'bg', type: 'number' }, { name: 'emulated_bg', type: 'number' }, { name: 'og_basal', type: 'number' }, { name: 'emulated_basal', type: 'number' }, { name: 'iob', type: 'number' }, { name: 'emulated_iob', type: 'number' }, { name: 'og_activity', type: 'number' }, { name: 'emulated_activity', type: 'number' }, { name: 'activity_delta', type: 'number' },{ name: 'target', type: 'number' }, { name: 'eventualBG', type: 'number' }, { name: 'emulated_eventualBG', type: 'number' }, { name: 'bg_offset', type: 'number' }],
         source: chartResultData,
         id: "result-data",
 
@@ -192,25 +205,33 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
     const bg_units=is_mg_dl? "mg/dL": "mmol/L";
 
     let max_bg= 0; 
-    let max_iob= 0; 
+    let max_units= 0; 
     // biome-ignore lint/complexity/noForEach: <explanation>
     results.forEach(v=>{
         max_bg = Math.max(max_bg, v.og.bg, v.og.eventualBG, v.emulated?.bg ?? 0, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
-        max_iob = Math.max(max_iob, v.og.insulin.iob, v.emulated?.insulin.iob ?? 0);
+        max_units = Math.max(
+            max_units,
+            v.og.insulin.iob,
+            v.emulated?.insulin.iob ?? 0,
+            v.og.effectiveBasalRate ?? 0,
+            v.emulated?.effectiveBasalRate ?? 0,
+        );
     } );
 
-    chart.on('finished', () => window.dispatchEvent(new Event('echarts.finished')));
-    //TOOD: THis is obviously a hack...
-    let updateTimer: number | null = null;
-    window.addEventListener('echarts.finished', () => {
-        if (updateTimer !== null) {
-            clearTimeout(updateTimer);
-        }
-        updateTimer = setTimeout(() => {
-            updateDragPosition(chart);
-            updateTimer = null;
-        }, 500);
-    });
+    if (typeof window !== 'undefined') {
+        chart.on('finished', () => window.dispatchEvent(new Event('echarts.finished')));
+        //TOOD: THis is obviously a hack...
+        let updateTimer: number | null = null;
+        window.addEventListener('echarts.finished', () => {
+            if (updateTimer !== null) {
+                clearTimeout(updateTimer);
+            }
+            updateTimer = setTimeout(() => {
+                updateDragPosition(chart);
+                updateTimer = null;
+            }, 500);
+        });
+    }
     options = {
 
         animationDuration: 300,
@@ -228,10 +249,21 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 source: smb_data,
                 id: "smb-data",
             },
+            {
+                ...emulatedSmbDataset(results),
+            },
 
         ],
         title: {
             text: 'Blood Glucose and Predictions',
+            top: 10,
+            left: 'center'
+        },
+        grid: {
+            top: 80,
+            bottom: 80,
+            left: 50,
+            right: 50
         },
         xAxis: [{
             type: 'time',
@@ -278,7 +310,7 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
             name: 'U',
             position: 'right',
             min: -1.5,
-            max: max_iob*1.3,
+            max: max_units*1.3,
             axisLabel: {
                 formatter: '{value} U'
             },
@@ -313,6 +345,7 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
         },
         legend: {
             type: 'scroll',
+            top: 40
         },
 
 
@@ -370,6 +403,37 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 symbolSize: 12,
                 datasetId: 'result-data',
                 id: 'emulated-eventualbg-data',
+            },
+            {
+                name: 'Original Basal',
+                id: 'og-basal-data',
+                type: 'line',
+                color: '#2563eb',
+                encode: {
+                    x: 'time',
+                    y: 'og_basal',
+                },
+                yAxisId: 'units',
+                datasetId: 'result-data',
+                symbol: 'none',
+                step: 'end'
+            },
+            {
+                name: 'Emulated Basal',
+                id: 'emulated-basal-data',
+                type: 'line',
+                color: '#2563eb',
+                encode: {
+                    x: 'time',
+                    y: 'emulated_basal',
+                },
+                yAxisId: 'units',
+                datasetId: 'result-data',
+                symbol: 'none',
+                step: 'end',
+                lineStyle: {
+                    type: 'dashed'
+                }
             },
             {
                 name: 'Original IOB',
@@ -488,7 +552,8 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                     color: 'blue'
 
                 }
-            }
+            },
+            emulatedSmbSeries()
 
         ],
         dataZoom: [

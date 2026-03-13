@@ -7,6 +7,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
+const VALIDATION_SECTION_LABELS = {
+    runtimeUnsupported: 'Runtime unsupported',
+    importFidelity: 'Import fidelity',
+    originalParity: 'Original parity',
+    emulatedDivergence: 'Emulated divergence',
+};
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 
@@ -84,6 +91,8 @@ function toJsonReport(report, fixturePath) {
     return {
         fixturePath,
         fidelity: report.fidelity,
+        runtime: report.runtime,
+        sections: report.sections,
         missingEventClasses: report.missingEventClasses,
         tolerances: report.tolerances,
         summary: {
@@ -112,6 +121,7 @@ function printTextReport(report, fixturePath) {
     const lines = [
         `Fixture: ${fixturePath}`,
         `Fidelity: ${report.fidelity.level}`,
+        `Runtime: ${report.runtime.mode}`,
     ];
 
     if (report.fidelity.reasons.length > 0) {
@@ -121,9 +131,11 @@ function printTextReport(report, fixturePath) {
     lines.push(`Missing event classes: ${report.missingEventClasses.length > 0 ? report.missingEventClasses.join(', ') : 'none'}`);
     lines.push('Aggregate metrics:');
     lines.push(`- logged frames within tolerance: ${report.summary.originalWithinToleranceCount}/${report.summary.loggedFrameCount}`);
+    lines.push(`- original parity: ${report.summary.parityStatus}`);
     lines.push(`- mean eventual BG drift: ${round(report.summary.meanAbsEventualBgDelta)}`);
     lines.push(`- max eventual BG drift: ${round(report.summary.maxAbsEventualBgDelta)}`);
     lines.push(`- max rate drift: ${round(report.summary.maxAbsRateDelta)}`);
+    lines.push(`- emulation status: ${report.summary.emulationStatus}`);
     lines.push(`- emulated divergence frames: ${report.summary.emulatedDivergenceFrameCount}`);
 
     if (report.summary.firstOriginalDriftTime !== undefined) {
@@ -134,9 +146,14 @@ function printTextReport(report, fixturePath) {
         lines.push(`- first emulated divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
     }
 
-    if (report.summary.warnings.length > 0) {
-        lines.push('Warnings:');
-        for (const warning of report.summary.warnings) {
+    for (const sectionKey of ['runtimeUnsupported', 'importFidelity', 'originalParity', 'emulatedDivergence']) {
+        const sectionWarnings = report.sections?.[sectionKey] ?? [];
+        if (sectionWarnings.length === 0) {
+            continue;
+        }
+
+        lines.push(`${VALIDATION_SECTION_LABELS[sectionKey]}:`);
+        for (const warning of sectionWarnings) {
             lines.push(`- [${warning.code}] ${warning.message}`);
         }
     }

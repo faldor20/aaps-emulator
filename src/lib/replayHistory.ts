@@ -1,4 +1,4 @@
-import type { AutoISFProfile, BasalRate, CurrentTemp, DetermineBasalResult, ReplayHistoryItem, ReplaySeed } from './types';
+import type { AutoISFProfile, BasalRate, CurrentTemp, DetermineBasalResult, ReplayHistoryItem } from './types';
 
 function normalizeReplayTimestamp(deliverAt: Date | string, fallbackTime: Date): string {
     const parsedTime = new Date(deliverAt);
@@ -95,23 +95,6 @@ export function mergeReplayHistorySorted(seedHistory: ReplayHistoryItem[], impor
 
 export function appendReplayHistory(history: ReplayHistoryItem[], additions: ReplayHistoryItem[]): ReplayHistoryItem[] {
     return mergeReplayHistory(history, additions);
-}
-
-export function buildReplaySeed(profile: AutoISFProfile, currentTemp?: CurrentTemp): ReplaySeed {
-    return {
-        history: [],
-        history24: [],
-        currentTemp,
-        basalprofile: resolveBasalProfile(profile),
-        source: 'derived-from-log',
-        diagnostics: {
-            missing: ['seed_history', 'history24'],
-            warnings: [],
-            dedupedEvents: 0,
-            invalidEvents: 0,
-            currentTempHasSafeAnchor: !currentTemp || currentTemp.duration <= 0 || currentTemp.minutesrunning > 0,
-        },
-    };
 }
 
 export function canonicalizeSeededCurrentTemp(currentTemp: CurrentTemp | undefined): { currentTemp?: CurrentTemp; hasSafeAnchor: boolean } {

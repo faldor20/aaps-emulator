@@ -1,5 +1,6 @@
-import { classifyReplayFidelity, emptyReplayCoverage } from './replay/fidelity';
-import { buildReplaySeed, canonicalizeSeededCurrentTemp, getReplayHistoryItemDedupeKey, mergeReplayHistorySorted, sortReplayHistoryDescending } from './replayHistory';
+import { classifyReplayFidelity } from './replay/fidelity';
+import { buildReplayRuntimeContract } from './replay/runtimeContract';
+import { canonicalizeSeededCurrentTemp, getReplayHistoryItemDedupeKey, mergeReplayHistorySorted } from './replayHistory';
 import { normalizeBgUnits } from './units';
 import type {
     AutoISFProfile,
@@ -21,6 +22,7 @@ import type {
     ReplayDiagnostic,
     ReplayEventBucket,
     ReplayEventProvenance,
+    ReplayFidelityCoverage,
     ReplayHistoryItem,
     ReplayImportDiagnostics,
     ReplaySeed,
@@ -304,15 +306,7 @@ export function parseLog(log: string): ParsedAnalysisLog {
         });
     }
 
-    const events = sortReplayHistoryDescending(
-        mergedReplayEvents
-            .filter((event) => event.bucket === 'top_level' && event.includedInMergedHistory)
-            .map((event) => event.historyItem),
-    );
-
-    const importedSeed = finalReplaySeed ?? (steps[0] ? buildReplaySeed(steps[0].profile, steps[0].currentTemp) : undefined);
-    const fidelityCoverage = {
-        ...emptyReplayCoverage(),
+    const fidelityCoverage: ReplayFidelityCoverage = {
         schemaVersion,
         schemaVersionsSeen: Array.from(schemaVersionsSeen).sort((left, right) => left - right),
         frameCount: frames.length,
@@ -336,19 +330,27 @@ export function parseLog(log: string): ParsedAnalysisLog {
         bolusEventCount: mergedReplayEvents.filter((event) => event.includedInMergedHistory && event.kind === 'bolus').length,
     };
 
-    return {
+    const parsedLog: ParsedAnalysisLog = {
         schemaVersion,
         frames,
         steps,
         bolusData,
-        events,
         canonicalEvents: mergedReplayEvents,
         diagnostics,
-        replaySeed: importedSeed,
+        replaySeed: finalReplaySeed,
         fidelitySummary: classifyReplayFidelity({
             ...fidelityCoverage,
             diagnostics,
         }),
+        replayRuntime: {
+            mode: 'validation_only_unsupported',
+            unsupportedReasons: [],
+        },
+    };
+
+    return {
+        ...parsedLog,
+        replayRuntime: buildReplayRuntimeContract(parsedLog),
     };
 }
 
