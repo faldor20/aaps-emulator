@@ -27,6 +27,9 @@ export const insulinConfig = atom<InsulinConfig>({
     insulinPeakTime:55
 });
 
+import type { PredictionComparison } from './charting/prediction';
+export const activePredictionComparison = atom<PredictionComparison | undefined>(undefined);
+
 
 export const results: ReadableAtom<EmulationResult[]> = computed([parsedLog, overriddenStep, profileOverrideConfig, insulinConfig], (parsedLog, overriddenStep, profileOverrideConfig, selectedInsulinConfig) => {
     if (!parsedLog) {

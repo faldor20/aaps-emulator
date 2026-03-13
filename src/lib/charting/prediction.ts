@@ -131,37 +131,7 @@ function createOverlayDatasets(comparison: PredictionComparison): DatasetOption[
     });
 }
 
-function makeTooltipText(comparison: PredictionComparison) {
-    const sections = [comparison.original, comparison.emulated]
-        .filter((branchData) => branchData.branch)
-        .map((branchData) => {
-            const title = branchData.mode === 'original' ? 'Original' : 'Emulated';
-            const autoIsf = branchData.autoISFMessage ? `${branchData.autoISFMessage}\n` : '';
-            const reason = branchData.reason || 'No reason text available';
-            return `${title}\n${autoIsf}${reason}`.trim();
-        });
-
-    return sections.join('\n-------------------------------\n');
-}
-
-function annotationY(isMgDl: boolean, startTime: Date) {
-    if (isMgDl) {
-        return startTime.getUTCMinutes() % 15 === 0 ? 200 : 150;
-    }
-
-    return startTime.getUTCMinutes() % 15 === 0 ? 16 : 12;
-}
-
 function createOverlaySeries(comparison: PredictionComparison): SeriesOption[] {
-    const markPointLabel = makeTooltipText(comparison);
-    const markPointBranch = comparison.emulated.branch ? comparison.emulated : comparison.original;
-    const markPointData = markPointBranch.branch
-        ? [{
-            name: 'prediction-comparison',
-            coord: [comparison.startTime.toISOString(), annotationY(markPointBranch.isMgDl, comparison.startTime)],
-        }]
-        : [];
-
     return [comparison.original, comparison.emulated].flatMap((branchData) => {
         if (!branchData.branch) {
             return [];
@@ -184,25 +154,7 @@ function createOverlaySeries(comparison: PredictionComparison): SeriesOption[] {
                 encode: {
                     x: 'time',
                     y: 'value',
-                },
-                markPoint: index === 0 ? {
-                    data: markPointData,
-                    symbol: 'circle',
-                    symbolSize: 12,
-                    label: {
-                        formatter() {
-                            return markPointLabel;
-                        },
-                        backgroundColor: 'rgb(242,242,242)',
-                        borderColor: '#aaa',
-                        borderWidth: 1,
-                        borderRadius: 4,
-                        padding: [4, 10],
-                        lineHeight: 22,
-                        position: 'top',
-                        distance: 20,
-                    },
-                } : undefined,
+                }
             }));
     });
 }

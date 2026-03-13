@@ -8,14 +8,41 @@
     import type { EChartsType } from "echarts";
     import DataEditor from "$lib/dataEditor.svelte";
   
-    import { overriddenStep, profileOverrideConfig, results, bolusData, is_mg_dl, replayValidationSummary } from "./mainState";
+    import { activePredictionComparison, overriddenStep, profileOverrideConfig, results, bolusData, is_mg_dl, replayValidationSummary, steps } from "./mainState";
   
     import * as nano from "nanostores";
+    import { applyPredictionSelectionClick, syncPredictionSelectionOverlay } from "$lib/charting";
     type ValidationWarning = { message: string };
     type ValidationSections = Record<string, ValidationWarning[]>;
     let chartOptions: any = $state({});
     let onclick: ( event: CustomEvent<ECMouseEvent>) => void;
     let myChart: EChartsType|undefined=$state(undefined);
+
+    const predictionSelection: { activeTimestamp: number | null } = { activeTimestamp: null };
+
+    function navigatePrediction(direction: 'next' | 'prev') {
+      if (!myChart || !$activePredictionComparison) return;
+      
+      const currentTimestamp = $activePredictionComparison.timestamp;
+      const allSteps = $steps;
+      if (allSteps.length === 0) return;
+
+      const timestamps = allSteps.map(s => s.currentTime).sort((a, b) => a - b);
+      const currentIndex = timestamps.indexOf(currentTimestamp);
+      
+      let nextIndex = currentIndex;
+      if (direction === 'next') {
+        nextIndex = currentIndex + 1;
+      } else {
+        nextIndex = currentIndex - 1;
+      }
+
+      if (nextIndex >= 0 && nextIndex < timestamps.length) {
+        const nextTimestamp = timestamps[nextIndex];
+        predictionSelection.activeTimestamp = nextTimestamp;
+        syncPredictionSelectionOverlay(myChart, predictionSelection, results.get());
+      }
+    }
 
     let showDataEditor= nano.computed([overriddenStep],
     (overriddenStep)=>overriddenStep !== undefined);
@@ -73,27 +100,89 @@
 
   
   <div class="w-full h-full min-h-[90vh] flex flex-col xl:flex-row gap-4">
-    <div class="flex-1 xl:w-3/4 min-h-[60vh] xl:min-h-full bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative">
-    <Chart 
-      
-      bind:chart={myChart}  
-      init={(element,theme,initOptions)=>{
-        const inited=init(element,theme);
-        //TODO: fix this
-        //@ts-ignore
+    <div class="flex-1 xl:w-3/4 flex flex-col gap-4">
+      <div class="flex-1 min-h-[60vh] bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative">
+        <Chart 
+          bind:chart={myChart}  
+          init={(element,theme,initOptions)=>{
+            const inited=init(element,theme);
+            //TODO: fix this
+            //@ts-ignore
         myChart=inited;
         let opts=main_chart({ results: results.get(), bolusData: bolusData.get(), chart: inited, is_mg_dl: is_mg_dl.get() });
         chartOptions=opts.options;
-        onclick=opts.onclick;
+        onclick= (event: any) => {
+          opts.onclick(event);
+          // Sync predictionSelection state for navigation buttons
+          if (activePredictionComparison.get()) {
+            predictionSelection.activeTimestamp = activePredictionComparison.get()!.timestamp;
+          } else {
+            predictionSelection.activeTimestamp = null;
+          }
+        };
         inited.setOption(opts.options);
         return inited;
-        }
-      }
-      options={chartOptions}
-      on:click={(event) => onclick( event)}
-      on:mousedown={(event) => console.log("mousedown:", event)}
-    />
+
+            }
+          }
+          options={chartOptions}
+          on:click={(event) => onclick( event)}
+          on:mousedown={(event) => console.log("mousedown:", event)}
+        />
+      </div>
+
+      {#if $activePredictionComparison}
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-4">
+          <div class="flex items-center justify-between border-b pb-2">
+            <div class="flex items-center gap-4">
+              <h3 class="font-bold text-lg">Prediction Details for {new Date($activePredictionComparison.timestamp).toLocaleTimeString()}</h3>
+              <div class="flex gap-1">
+                <button 
+                  class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
+                  on:click={() => navigatePrediction('prev')}
+                >
+                  ← Prev
+                </button>
+                <button 
+                  class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
+                  on:click={() => navigatePrediction('next')}
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+            <button class="text-slate-400 hover:text-slate-600" on:click={() => {
+              activePredictionComparison.set(undefined);
+              if (myChart) {
+                predictionSelection.activeTimestamp = null;
+                syncPredictionSelectionOverlay(myChart, predictionSelection, results.get());
+              }
+            }}>✕</button>
+          </div>
+          
+          <div class="grid md:grid-cols-2 gap-6">
+            {#each [$activePredictionComparison.original, $activePredictionComparison.emulated] as branch}
+              {#if branch.branch}
+                <div class="space-y-2">
+                  <h4 class="font-semibold uppercase text-sm tracking-wider {branch.mode === 'original' ? 'text-blue-600' : 'text-teal-600'}">
+                    {branch.mode} Branch
+                  </h4>
+                  {#if branch.autoISFMessage}
+                    <div class="text-xs font-mono bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap">
+                      {branch.autoISFMessage}
+                    </div>
+                  {/if}
+                  <div class="text-sm text-slate-700 bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap leading-relaxed">
+                    {branch.reason || 'No reason text available'}
+                  </div>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </div>
+      {/if}
     </div>
+
     {#if $showDataEditor && $overriddenStep}
       <div class="w-full xl:w-[400px] xl:shrink-0 bg-white rounded-xl shadow-sm border border-slate-200 p-4 overflow-y-auto max-h-[90vh]">
         {#if $replayFidelity}

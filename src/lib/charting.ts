@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import type { BolusData, ChartData, EmulationResult } from './types.ts';
 import type { ECMouseEvent } from './charts/events.ts';
 import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
-import { overriddenStep, results, steps } from './mainState';
+import { activePredictionComparison, overriddenStep, results, steps } from './mainState';
 import * as prediction from './charting/prediction';
 // now with tree-shaking
 use([GraphicComponent, GridComponent, CanvasRenderer, TitleComponent, LineChart, DatasetComponent, TooltipComponent, DataZoomComponent, AxisPointerComponent, LegendComponent, ScatterChart, MarkPointComponent])
@@ -14,10 +14,6 @@ use([GraphicComponent, GridComponent, CanvasRenderer, TitleComponent, LineChart,
 let options: EChartsOption & { series?: SeriesOption[], dataset?: DatasetOption[] };
 
 let chartResultData = []
-
-type PredictionClickPoint = {
-    coord?: [string | number | Date, number];
-};
 
 type PredictionClickValue = {
     time?: string | number | Date;
@@ -91,12 +87,16 @@ export function syncPredictionSelectionOverlay(
 ) {
     if (selection.activeTimestamp === null) {
         prediction.reconcilePredictionOverlays(chart, undefined);
+        activePredictionComparison.set(undefined);
         return selection.activeTimestamp;
     }
 
     const comparison = prediction.getPredictionComparison(nextResults, new Date(selection.activeTimestamp));
     if (!comparison) {
         selection.activeTimestamp = null;
+        activePredictionComparison.set(undefined);
+    } else {
+        activePredictionComparison.set(comparison);
     }
 
     prediction.reconcilePredictionOverlays(chart, comparison);
@@ -104,15 +104,10 @@ export function syncPredictionSelectionOverlay(
 }
 
 export function getPredictionClickTimestamp(detail: PredictionClickDetail) {
-    const markPointData = typeof detail.data === 'object' && detail.data !== null
-        ? detail.data as PredictionClickPoint
-        : undefined;
     const rowValue = typeof detail.value === 'object' && detail.value !== null
         ? detail.value as PredictionClickValue
         : undefined;
-    const time = detail.componentType === 'markPoint'
-        ? markPointData?.coord?.[0]
-        : rowValue?.time;
+    const time = rowValue?.time;
 
     if (typeof time !== 'string' && typeof time !== 'number' && !(time instanceof Date)) {
         return null;
