@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import multiStepDivergenceLog from '../fixtures/golden/multi-step-divergence.jsonl?raw';
 import partialApproximateLog from '../fixtures/golden/partial-approximate.jsonl?raw';
 import seededExactLog from '../fixtures/golden/seeded-exact.jsonl?raw';
+import realAnalysisLog from '../../../test-data/analysis.log?raw';
+import { convert_bg } from '../aaps/determineBasal';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport, summarizeValidationWarnings } from './validation';
@@ -67,5 +69,57 @@ describe('replay validation reporting', () => {
         const messages = summarizeValidationWarnings(report);
 
         expect(new Set(messages).size).toBe(messages.length);
+    });
+
+    it('matches the logged BG for every frame in the real v2 log', () => {
+        const parsed = parseLog(realAnalysisLog);
+        const results = runReplayEmulation(parsed, insulinConfig);
+
+        expect(results).toHaveLength(parsed.frames.length);
+
+        results.forEach((result, index) => {
+            const frame = parsed.frames[index];
+            const loggedBg = frame.loggedResult?.bg ?? frame.input.glucoseStatus.glucose;
+
+            expect(result.og.bg).toBeCloseTo(convert_bg(loggedBg, frame.input.profile), 2);
+        });
+    });
+
+    it('matches the logged IOB for every frame in the real v2 log', () => {
+        const parsed = parseLog(realAnalysisLog);
+        const results = runReplayEmulation(parsed, insulinConfig);
+
+        expect(results).toHaveLength(parsed.frames.length);
+
+        results.forEach((result, index) => {
+            const loggedIob = parsed.frames[index].input.iobData[0]?.iob;
+
+            expect(loggedIob).toBeDefined();
+            expect(result.og.insulin.iob).toBeCloseTo(loggedIob!, 3);
+        });
+    });
+
+    it('keeps every real-log frame within logged replay tolerances', () => {
+        const parsed = parseLog(realAnalysisLog);
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(report.summary.loggedFrameCount).toBe(parsed.frames.length);
+        expect(report.summary.originalWithinToleranceCount).toBe(parsed.frames.length);
+        expect(report.frames.every((frame) => frame.originalVsLogged?.matched === true)).toBe(true);
+    });
+
+    it('keeps emulated BG and IOB aligned with the original when settings are unchanged', () => {
+        const parsed = parseLog(realAnalysisLog);
+        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
+        const report = buildReplayValidationReport(parsed, results);
+
+        expect(results).toHaveLength(parsed.frames.length);
+        expect(report.summary.emulatedDivergenceFrameCount).toBe(0);
+
+        results.forEach((result) => {
+            expect(result.emulated).toBeDefined();
+            expect(result.emulated?.bg).toBeCloseTo(result.og.bg, 6);
+            expect(result.emulated?.insulin.iob).toBeCloseTo(result.og.insulin.iob, 6);
+        });
     });
 });

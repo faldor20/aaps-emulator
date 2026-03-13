@@ -81,7 +81,7 @@ describe('runReplayEmulation', () => {
 
         expect(results).toHaveLength(2);
         expect(results[1].emulated).toBeDefined();
-        expect(results[1].derived?.emulatedBg).not.toBe(parsed.frames[1].input.glucoseStatus.glucose);
+        expect(results[1].derived?.bgOffset).not.toBeCloseTo(0, 6);
         expect(results[1].emulated?.bg).not.toBe(results[1].og.bg);
     });
 

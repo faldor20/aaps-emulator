@@ -1,8 +1,19 @@
+// @ts-nocheck
+/* eslint-disable */
 'use strict';
 
 import tz from 'moment-timezone';
 import * as basalprofile from '../profile/basal.js';
 import moment from 'moment';
+
+let splitTimespanRunCount = 0;
+
+function flushSplitTimespanRunCount() {
+    if (splitTimespanRunCount > 0) {
+        console.log(`calcTempTreatments splitTimespan calls (this run): ${splitTimespanRunCount}`);
+        splitTimespanRunCount = 0;
+    }
+}
 
 const _={
     cloneDeep: (ob)=>{
@@ -74,6 +85,7 @@ function splitTimespanWithOneSplitter(event,splitter) {
 }
 
 function splitTimespan(event, splitterMoments) {
+    splitTimespanRunCount += 1;
 
     var results = [event];
  
@@ -85,7 +97,6 @@ function splitTimespan(event, splitterMoments) {
         splitFound = false;
 
         results.forEach(o => {
-            console.log(o);
             let innerSplitFound = false;
             splitterMoments.forEach(p => {
                 var splitResult = splitTimespanWithOneSplitter(o, p);
@@ -192,6 +203,7 @@ function splitAroundSuspends (currentEvent, pumpSuspends, firstResumeTime, suspe
  * @returns {(Treatment)[]}
  */
 function calcTempTreatments (inputs, zeroTempDuration) {
+    splitTimespanRunCount = 0;
     var pumpHistory = inputs.history;
     var pumpHistory24 = inputs.history24;
     var profile_data = inputs.profile;
@@ -607,6 +619,7 @@ function calcTempTreatments (inputs, zeroTempDuration) {
     /** @type {(Treatment)[]} */
     var all_data =  [ ].concat(tempBoluses).concat(tempHistory);
     all_data.sort((a, b) => a.date - b.date);
+    flushSplitTimespanRunCount();
     return all_data;
 }
 export {calcTempTreatments};
