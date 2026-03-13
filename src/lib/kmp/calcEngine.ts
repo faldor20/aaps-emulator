@@ -1,6 +1,7 @@
 import * as calc from "@aaps/calc-engine";
 
-import type { DetermineBasalData, IobData, InsulinConfig } from "../types";
+import type { AutoSensData, DetermineBasalData, IobData, IobDataValue, InsulinConfig, ReplayHistoryItem } from "../types";
+import { normalizeBgUnits } from '../units';
 
 type AutoIsfOverlayResult = import("@aaps/calc-engine").AutoIsfOverlayResult;
 
@@ -8,7 +9,6 @@ type CalcEngineExports = typeof calc & {
   computeAutoIsfOverlay(input: unknown): AutoIsfOverlayResult;
   computeDetermineBasal(input: unknown): Record<string, unknown>;
   calculateIobArray(input: unknown): Array<Record<string, unknown>>;
-  calculateIobFromHistory(input: unknown): Array<Record<string, unknown>>;
 };
 
 const engine = calc as CalcEngineExports;
@@ -22,7 +22,7 @@ export function computeAutoIsfOverlay(data: DetermineBasalData): AutoIsfOverlayR
       sens: data.profile.sens,
       max_iob: data.profile.max_iob,
       temptargetSet: data.profile.temptargetSet,
-      out_units: data.profile.out_units ?? "mg/dL",
+      out_units: normalizeBgUnits(data.profile.out_units),
       enable_autoISF: data.profile.enable_autoISF,
       enableSMB_EvenOn_OddOff_always: data.profile.enableSMB_EvenOn_OddOff_always,
       iob_threshold_percent: data.profile.iob_threshold_percent,
@@ -103,6 +103,15 @@ type IobProfile = InsulinConfig & {
   basalprofile: { minutes: number; rate: number }[];
   target_bg?: number;
   out_units?: string;
+  exercise_mode?: boolean;
+  half_basal_exercise_target?: number;
+  temptargetSet?: boolean;
+};
+
+type IobComputationOptions = {
+  autosens?: AutoSensData;
+  includeZeroTemp?: boolean;
+  currentIOBOnly?: boolean;
 };
 
 function toTimestamp(value: Date | string | number | undefined): number {
@@ -110,8 +119,18 @@ function toTimestamp(value: Date | string | number | undefined): number {
   return value instanceof Date ? value.getTime() : new Date(value).getTime();
 }
 
-function mapIobValue(value: Record<string, unknown>) {
-  const zeroTemp = value.iobWithZeroTemp as Record<string, unknown> | undefined | null;
+type RawIobLike = {
+  iob?: number;
+  basaliob?: number;
+  bolussnooze?: number;
+  activity?: number;
+  lastBolusTime?: number;
+  time?: number;
+  iobWithZeroTemp?: RawIobLike | null;
+};
+
+function mapIobValue(value: RawIobLike) {
+  const zeroTemp = value.iobWithZeroTemp;
   return {
     iob: Number(value.iob ?? 0),
     basaliob: Number(value.basaliob ?? 0),
@@ -132,137 +151,415 @@ function mapIobValue(value: Record<string, unknown>) {
   };
 }
 
-export function computeDetermineBasal(data: DetermineBasalData) {
+function buildBasalProfileEntries(profile: IobProfile) {
+  return profile.basalprofile.map((entry) => new engine.BasalProfileEntry(entry.minutes, entry.rate));
+}
+
+function buildIobProfile(profile: IobProfile, now: number) {
+  return new engine.IobProfile(
+    profile.dia,
+    buildBasalProfileEntries(profile),
+    profile.curve,
+    profile.insulinPeakTime,
+    profile.useCustomPeakTime,
+    new Date(now).getTimezoneOffset() * -1,
+    profile.target_bg ?? 100,
+    normalizeBgUnits(profile.out_units),
+  );
+}
+
+function buildIobAutosens(autosens?: AutoSensData) {
+  return autosens ? new engine.IobAutosens(autosens.ratio) : undefined;
+}
+
+function hasNumericAmount(entry: ReplayHistoryItem | SimpleTreatment): entry is ReplayHistoryItem | (SimpleTreatment & { insulin?: number; amount?: number }) {
+  return typeof (entry as { insulin?: unknown }).insulin === 'number' || typeof (entry as { amount?: unknown }).amount === 'number';
+}
+
+function hasTempBasalFields(entry: ReplayHistoryItem | SimpleTreatment): entry is ReplayHistoryItem | (SimpleTreatment & { duration: number; rate: number }) {
+  return typeof (entry as { duration?: unknown }).duration === 'number' && typeof (entry as { rate?: unknown }).rate === 'number';
+}
+
+function resolveEntryTimestamp(entry: ReplayHistoryItem | SimpleTreatment): Date | string | number | undefined {
+  if ('timestamp' in entry && entry.timestamp !== undefined) {
+    return entry.timestamp;
+  }
+
+  const simpleEntry = entry as SimpleTreatment;
+  return simpleEntry.started_at ?? simpleEntry.date ?? simpleEntry.created_at;
+}
+
+function toIobBolus(entry: ReplayHistoryItem | SimpleTreatment) {
+  if (!hasNumericAmount(entry)) {
+    return undefined;
+  }
+
+  const amount = (entry as { insulin?: number; amount?: number }).insulin ?? (entry as { insulin?: number; amount?: number }).amount ?? 0;
+
+  return new engine.IobBolus(
+    toTimestamp(resolveEntryTimestamp(entry)),
+    amount,
+    'NORMAL',
+    true,
+    false,
+  );
+}
+
+function toIobTempBasal(entry: ReplayHistoryItem | SimpleTreatment) {
+  if (!hasTempBasalFields(entry)) {
+    return undefined;
+  }
+
+  const duration = (entry as { duration: number }).duration;
+  const rate = (entry as { rate: number }).rate;
+
+  return new engine.IobTempBasal(
+    toTimestamp(resolveEntryTimestamp(entry)),
+    duration * 60 * 1000,
+    rate,
+    ('temp' in entry ? entry.temp : undefined) !== 'percent',
+    'NORMAL',
+    true,
+  );
+}
+
+function buildIobInput(
+  now: number,
+  profile: IobProfile,
+  boluses: Array<InstanceType<typeof engine.IobBolus>>,
+  tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>,
+  options: IobComputationOptions,
+) {
+  return new engine.IobInput(
+    now,
+    buildIobProfile(profile, now),
+    boluses,
+    tempBasals,
+    [],
+    buildIobAutosens(options.autosens),
+    Boolean(profile.exercise_mode),
+    Number(profile.half_basal_exercise_target ?? 160),
+    Boolean(profile.temptargetSet),
+    false,
+    2,
+    options.includeZeroTemp ?? true,
+  );
+}
+
+function buildIobArrayInput(
+  now: number,
+  profile: IobProfile,
+  boluses: Array<InstanceType<typeof engine.IobBolus>>,
+  tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>,
+  options: IobComputationOptions,
+) {
+  return new engine.IobArrayInput(
+    now,
+    buildIobProfile(profile, now),
+    boluses,
+    tempBasals,
+    [],
+    buildIobAutosens(options.autosens),
+    Boolean(profile.exercise_mode),
+    Number(profile.half_basal_exercise_target ?? 160),
+    Boolean(profile.temptargetSet),
+    false,
+    2,
+    options.includeZeroTemp ?? true,
+    now,
+    options.currentIOBOnly ? 5 : 240,
+    5,
+  );
+}
+
+function applyLegacyReplayFields(result: IobData, tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>): IobData {
+  if (result.length === 0) {
+    return result;
+  }
+
+  const latestTemp = tempBasals.reduce<{ date: number; duration: number; rate: number } | undefined>((latest, tempBasal) => {
+    const next = {
+      date: tempBasal.timestamp,
+      duration: tempBasal.duration / 60_000,
+      rate: tempBasal.rate,
+    };
+
+    if (!latest || next.date > latest.date) {
+      return next;
+    }
+
+    return latest;
+  }, undefined);
+
+  const head: IobDataValue = {
+    ...result[0],
+    lastTemp: latestTemp,
+  };
+
+  return [head, ...result.slice(1)];
+}
+
+function calculateLegacyZeroTempBranch(
+  now: number,
+  profile: IobProfile,
+  boluses: Array<InstanceType<typeof engine.IobBolus>>,
+  autosens: AutoSensData | undefined,
+  currentIOBOnly: boolean,
+) {
+  const zeroTempStart = now + 60_000;
+  const zeroTempDurationMinutes = currentIOBOnly ? 5 : 240;
+  const zeroTempBasal = new engine.IobTempBasal(
+    zeroTempStart,
+    zeroTempDurationMinutes * 60 * 1000,
+    0,
+    true,
+    'NORMAL',
+    true,
+  );
+
+  const result = engine.calculateIobArray(
+    buildIobArrayInput(now, profile, boluses, [zeroTempBasal], {
+      autosens,
+      includeZeroTemp: false,
+      currentIOBOnly,
+    })
+  ) as unknown as RawIobLike[];
+
+  return {
+    result: result.map(mapIobValue),
+    zeroTempBasal,
+  };
+}
+
+function mergeZeroTempBranch(primary: IobData, zeroTempBranch: IobData): IobData {
+  return primary.map((item, index) => ({
+    ...item,
+    iobWithZeroTemp: zeroTempBranch[index]
+      ? {
+          ...zeroTempBranch[index],
+          iobWithZeroTemp: undefined,
+        }
+      : item.iobWithZeroTemp,
+  }));
+}
+
+function collectCanonicalIobInputs(history: ReplayHistoryItem[]) {
+  const boluses: Array<InstanceType<typeof engine.IobBolus>> = [];
+  const tempBasals: Array<InstanceType<typeof engine.IobTempBasal>> = [];
+
+  history.forEach((entry) => {
+    const bolus = toIobBolus(entry);
+    if (bolus) {
+      boluses.push(bolus);
+    }
+
+    const tempBasal = toIobTempBasal(entry);
+    if (tempBasal) {
+      tempBasals.push(tempBasal);
+    }
+  });
+
+  return { boluses, tempBasals };
+}
+
+function buildDetermineBasalInput(data: DetermineBasalData) {
   const dia = data.profile.dia ?? 9;
   const insulinModel = data.profile.insulinModel ?? data.profile.curve ?? "rapid-acting";
   const insulinPeakTime = data.profile.insulinPeakTime ?? data.profile.peak ?? 0;
   const useCustomPeakTime = data.profile.useCustomPeakTime ?? false;
-  const input = {
-    profile: {
-      ...data.profile,
-      out_units: data.profile.out_units ?? "mg/dL",
-      variable_sens: data.profile.sens,
-      dia,
-      insulinModel,
-      insulinPeakTime,
-      useCustomPeakTime,
-    },
-    glucose_status: data.glucoseStatus,
-    currenttemp: data.currentTemp,
-    iob_data_array: data.iobData.map((item) => ({
-      ...item,
-      iobWithZeroTemp: item.iobWithZeroTemp,
-    })),
-    meal_data: {
-      ...data.mealData,
-      bwFound: data.mealData.bwFound ?? false,
-      bwCarbs: data.mealData.bwCarbs ?? false,
-      usedMinCarbsImpact: 0,
-    },
-    autosens_data: data.autosensData,
-    microBolusAllowed: data.microBolusAllowed,
-    currentTime: data.currentTime,
-    currentHour: new Date(data.currentTime).getHours(),
-    currentMinute: new Date(data.currentTime).getMinutes(),
-    flatBGsDetected: data.flatBGsDetected,
-  };
+  const current = new Date(data.currentTime);
 
-  return engine.computeDetermineBasal(input);
+  const profile = new engine.DetermineBasalProfileInput(
+    data.profile.max_iob,
+    data.profile.max_daily_basal,
+    data.profile.max_basal,
+    data.profile.min_bg,
+    data.profile.max_bg,
+    data.profile.target_bg,
+    data.profile.carb_ratio,
+    data.profile.sens,
+    data.profile.max_daily_safety_multiplier,
+    data.profile.current_basal_safety_multiplier,
+    data.profile.high_temptarget_raises_sensitivity,
+    data.profile.low_temptarget_lowers_sensitivity,
+    data.profile.sensitivity_raises_target,
+    data.profile.resistance_lowers_target,
+    data.profile.adv_target_adjustments,
+    data.profile.exercise_mode,
+    data.profile.half_basal_exercise_target,
+    data.profile.maxCOB,
+    data.profile.skip_neutral_temps,
+    data.profile.remainingCarbsCap,
+    data.profile.enableUAM,
+    data.profile.A52_risk_enable,
+    data.profile.SMBInterval,
+    data.profile.enableSMB_with_COB,
+    data.profile.enableSMB_with_temptarget,
+    data.profile.allowSMB_with_high_temptarget,
+    data.profile.enableSMB_always,
+    data.profile.enableSMB_after_carbs,
+    data.profile.maxSMBBasalMinutes,
+    data.profile.maxUAMSMBBasalMinutes,
+    data.profile.bolus_increment,
+    data.profile.carbsReqThreshold,
+    data.profile.current_basal,
+    data.profile.temptargetSet,
+    data.profile.autosens_max,
+    normalizeBgUnits(data.profile.out_units),
+    data.profile.sens,
+    data.profile.autoISF_version,
+    data.profile.enable_autoISF,
+    data.profile.autoISF_max,
+    data.profile.autoISF_min,
+    data.profile.bgAccel_ISF_weight,
+    data.profile.bgBrake_ISF_weight,
+    data.profile.pp_ISF_weight,
+    data.profile.lower_ISFrange_weight,
+    data.profile.higher_ISFrange_weight,
+    data.profile.dura_ISF_weight,
+    data.profile.smb_delivery_ratio,
+    data.profile.smb_delivery_ratio_min,
+    data.profile.smb_delivery_ratio_max,
+    data.profile.smb_delivery_ratio_bg_range,
+    data.profile.smb_max_range_extension,
+    data.profile.enableSMB_EvenOn_OddOff_always,
+    data.profile.iob_threshold_percent,
+    data.profile.profile_percentage,
+    data.profile.activity_detection,
+    data.profile.recentSteps5Minutes,
+    data.profile.recentSteps10Minutes,
+    data.profile.recentSteps15Minutes,
+    data.profile.recentSteps30Minutes,
+    data.profile.recentSteps60Minutes,
+    data.profile.phone_moved,
+    data.profile.time_since_start,
+    data.profile.activity_scale_factor,
+    data.profile.inactivity_scale_factor,
+    data.profile.ignore_inactivity_overnight,
+    data.profile.inactivity_idle_start,
+    data.profile.inactivity_idle_end,
+    dia,
+    insulinModel,
+    insulinPeakTime,
+    useCustomPeakTime,
+  );
+
+  const glucoseStatus = new engine.DetermineBasalGlucoseStatusInput(
+    data.glucoseStatus.glucose,
+    data.glucoseStatus.noise,
+    data.glucoseStatus.delta,
+    data.glucoseStatus.short_avgdelta,
+    data.glucoseStatus.long_avgdelta,
+    data.glucoseStatus.date,
+    data.glucoseStatus.dura_ISF_minutes,
+    data.glucoseStatus.dura_ISF_average,
+    data.glucoseStatus.parabola_fit_correlation,
+    data.glucoseStatus.parabola_fit_a0,
+    data.glucoseStatus.parabola_fit_a1,
+    data.glucoseStatus.parabola_fit_a2,
+    data.glucoseStatus.bg_acceleration,
+  );
+
+  const currentTemp = new engine.DetermineBasalCurrentTempInput(
+    data.currentTemp.duration,
+    data.currentTemp.rate,
+    data.currentTemp.minutesrunning,
+    data.currentTemp.temp,
+  );
+
+  const iobData = data.iobData.map((item) => {
+    const zeroTemp = item.iobWithZeroTemp
+      ? new engine.DetermineBasalIobZeroTempInput(
+        item.iobWithZeroTemp.iob,
+        item.iobWithZeroTemp.basaliob,
+        item.iobWithZeroTemp.bolussnooze,
+        item.iobWithZeroTemp.activity,
+        item.iobWithZeroTemp.lastBolusTime,
+        item.iobWithZeroTemp.time,
+      )
+      : undefined;
+
+    return new engine.DetermineBasalIobValueInput(
+      item.iob,
+      item.basaliob,
+      item.bolussnooze,
+      item.activity,
+      item.lastBolusTime,
+      item.time,
+      zeroTemp,
+    );
+  });
+
+  const mealData = new engine.DetermineBasalMealDataInput(
+    data.mealData.carbs,
+    data.mealData.mealCOB,
+    data.mealData.slopeFromMaxDeviation,
+    data.mealData.slopeFromMinDeviation,
+    data.mealData.lastBolusTime,
+    data.mealData.lastCarbTime,
+    data.mealData.bwFound ?? false,
+    data.mealData.bwCarbs ?? false,
+    0,
+  );
+
+  const autosensData = new engine.DetermineBasalAutosensInput(data.autosensData.ratio);
+
+  return new engine.DetermineBasalInput(
+    profile,
+    glucoseStatus,
+    currentTemp,
+    iobData,
+    mealData,
+    autosensData,
+    data.microBolusAllowed,
+    data.currentTime,
+    current.getHours(),
+    current.getMinutes(),
+    data.flatBGsDetected,
+  );
+}
+
+export function computeDetermineBasal(data: DetermineBasalData) {
+  return engine.computeDetermineBasal(buildDetermineBasalInput(data));
 }
 
 export function calculateIobArray(clock: Date | string | number, profile: IobProfile, treatments: SimpleTreatment[], currentIOBOnly: boolean): IobData {
   const now = toTimestamp(clock);
-  const input = {
-    now,
-    currentIOBOnly,
-    predictionMinutes: 240,
-    profile: {
-      dia: profile.dia,
-      insulinModel: profile.curve,
-      useCustomPeakTime: profile.useCustomPeakTime,
-      insulinPeakTime: profile.insulinPeakTime,
-      basalprofile: profile.basalprofile,
-      timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
-      targetBg: profile.target_bg ?? 100,
-      outUnits: profile.out_units ?? "mg/dL",
-    },
-    boluses: treatments
-      .filter((treatment) => typeof treatment.insulin === "number" || treatment._type === "Bolus")
-      .map((treatment) => ({
-        timestamp: toTimestamp(treatment.started_at ?? treatment.date ?? treatment.created_at),
-        amount: treatment.insulin ?? treatment.amount ?? 0,
-        type: "NORMAL",
-        isBasalInsulin: false,
-        isValid: true,
-      })),
-    tempBasals: treatments
-      .filter((treatment) => treatment._type === "Temp Basal" || (typeof treatment.rate === "number" && typeof treatment.duration === "number"))
-      .map((treatment) => ({
-        timestamp: toTimestamp(treatment.started_at ?? treatment.date ?? treatment.created_at),
-        duration: (treatment.duration ?? 0) * 60 * 1000,
-        rate: treatment.rate ?? 0,
-        isAbsolute: treatment.temp !== "percent",
-        type: "NORMAL",
-        isValid: true,
-      })),
-    extendedBoluses: [],
-    pumpFakingTempsByExtendedBoluses: false,
-    bolusSnoozeDivisor: 2,
-    includeZeroTemp: false,
-    useAutosens: false,
-    autosensRatio: 1,
-    exerciseMode: false,
-    halfBasalExerciseTarget: 160,
-    isTempTarget: false,
-  };
+  const boluses = treatments
+    .map((treatment) => toIobBolus(treatment))
+    .filter((value): value is InstanceType<typeof engine.IobBolus> => value !== undefined);
+  const tempBasals = treatments
+    .map((treatment) => toIobTempBasal(treatment))
+    .filter((value): value is InstanceType<typeof engine.IobTempBasal> => value !== undefined);
 
-  return engine.calculateIobArray(input).map(mapIobValue);
+  const result = (engine.calculateIobArray(
+    buildIobArrayInput(now, profile, boluses, tempBasals, {
+      includeZeroTemp: false,
+      currentIOBOnly,
+    })
+  ) as unknown as RawIobLike[]).map(mapIobValue);
+  const zeroTempBranch = calculateLegacyZeroTempBranch(now, profile, boluses, undefined, currentIOBOnly);
+
+  return applyLegacyReplayFields(mergeZeroTempBranch(result, zeroTempBranch.result), tempBasals);
 }
 
-export function calculateIobFromHistory(
+export function calculateCanonicalReplayIob(
   clock: Date | string | number,
   profile: IobProfile,
-  history: Array<Record<string, unknown>>,
-  history24: Array<Record<string, unknown>> = [],
-  autosens: { ratio: number } | undefined,
-  currentIOBOnly: boolean,
+  history: ReplayHistoryItem[],
+  autosens?: AutoSensData,
+  currentIOBOnly = false,
 ): IobData {
   const now = toTimestamp(clock);
-  const mapHistory = (entry: Record<string, unknown>) => ({
-    kind: String(entry._type ?? entry.eventType ?? ""),
-    timestamp: toTimestamp((entry.timestamp ?? entry.started_at ?? entry.date) as Date | string | number | undefined),
-    createdAt: toTimestamp((entry.created_at ?? entry.started_at ?? entry.date) as Date | string | number | undefined),
-    amount: Number(entry.amount ?? entry.insulin ?? 0),
-    rate: Number(entry.rate ?? entry.absolute ?? 0),
-    duration: Number(entry.duration ?? entry["duration (min)"] ?? 0),
-    temp: String(entry.temp ?? "absolute"),
-  });
+  const { boluses, tempBasals } = collectCanonicalIobInputs(history);
+  const result = (engine.calculateIobArray(
+    buildIobArrayInput(now, profile, boluses, tempBasals, {
+      autosens,
+      includeZeroTemp: false,
+      currentIOBOnly,
+    })
+  ) as unknown as RawIobLike[]).map(mapIobValue);
+  const zeroTempBranch = calculateLegacyZeroTempBranch(now, profile, boluses, autosens, currentIOBOnly);
 
-  const input = {
-    now,
-    currentIOBOnly,
-    predictionMinutes: 240,
-    profile: {
-      dia: profile.dia,
-      insulinModel: profile.curve,
-      useCustomPeakTime: profile.useCustomPeakTime,
-      insulinPeakTime: profile.insulinPeakTime,
-      basalprofile: profile.basalprofile,
-      timezoneOffsetMinutes: new Date(now).getTimezoneOffset() * -1,
-      targetBg: profile.target_bg ?? 100,
-      outUnits: profile.out_units ?? "mg/dL",
-    },
-    history: history.map(mapHistory),
-    history24: history24.map(mapHistory),
-    pumpFakingTempsByExtendedBoluses: false,
-    bolusSnoozeDivisor: 2,
-    includeZeroTemp: true,
-    useAutosens: Boolean(autosens),
-    autosensRatio: autosens?.ratio ?? 1,
-    exerciseMode: Boolean((profile as Record<string, unknown>).exercise_mode),
-    halfBasalExerciseTarget: Number((profile as Record<string, unknown>).half_basal_exercise_target ?? 160),
-    isTempTarget: Boolean((profile as Record<string, unknown>).temptargetSet),
-  };
-
-  return engine.calculateIobFromHistory(input).map(mapIobValue);
+  return applyLegacyReplayFields(mergeZeroTempBranch(result, zeroTempBranch.result), tempBasals);
 }

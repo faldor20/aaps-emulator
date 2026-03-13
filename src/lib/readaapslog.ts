@@ -1,5 +1,6 @@
 import { classifyReplayFidelity, emptyReplayCoverage } from './replay/fidelity';
 import { buildReplaySeed, canonicalizeSeededCurrentTemp, getReplayHistoryItemDedupeKey, mergeReplayHistorySorted, sortReplayHistoryDescending } from './replayHistory';
+import { normalizeBgUnits } from './units';
 import type {
     AutoISFProfile,
     AutoSensData,
@@ -360,6 +361,7 @@ function normalizeDetermineBasalOutcome(result: Record<string, unknown>, timesta
         eventualBG: typeof result.eventualBG === 'number' ? result.eventualBG : undefined,
         targetBG: typeof result.targetBG === 'number' ? result.targetBG : undefined,
         insulinReq: typeof result.insulinReq === 'number' ? result.insulinReq : undefined,
+        IOB: typeof result.IOB === 'number' ? result.IOB : undefined,
         units: typeof result.units === 'number' ? result.units : undefined,
         rate: typeof result.rate === 'number' ? result.rate : undefined,
         duration: typeof result.duration === 'number' ? result.duration : undefined,
@@ -803,6 +805,7 @@ function normalizeCurrentTemp(currentTemp: CurrentTemp): CurrentTemp {
 function normalizeProfile(profile: AutoISFProfile): AutoISFProfile {
     return {
         ...profile,
+        out_units: normalizeBgUnits(profile.out_units),
         type: profile.type ?? 'current',
         full_basal_exercise_target: profile.full_basal_exercise_target,
         remainingCarbsFraction: profile.remainingCarbsFraction ?? 1,

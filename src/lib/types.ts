@@ -439,6 +439,7 @@ export type ReplayTimeline = {
 export type BranchValidationDelta = {
     bg?: number;
     eventualBG?: number;
+    iob?: number;
     rate?: number;
     duration?: number;
     units?: number;
@@ -448,6 +449,7 @@ export type BranchValidationDelta = {
 export type BranchValidationTolerances = {
     bg: number;
     eventualBG: number;
+    iob: number;
     rate: number;
     duration: number;
     units: number;
@@ -497,6 +499,7 @@ export type ReplayValidationSummary = {
     meanAbsBgDelta: number;
     meanAbsEventualBgDelta: number;
     maxAbsEventualBgDelta: number;
+    maxAbsIobDelta: number;
     maxAbsRateDelta: number;
     maxAbsDurationDelta: number;
     maxAbsUnitsDelta: number;
@@ -524,6 +527,7 @@ export type ReplayBranchState = {
     validation: BranchValidation[];
     seed: ReplaySeed;
     usedInferredEvents: number;
+    hasEmulatedDosingHistory: boolean;
     glucoseState: BranchGlucoseState;
 };
 

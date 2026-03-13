@@ -5,6 +5,7 @@ import { buildReplaySeed } from '../replayHistory';
 import { buildCanonicalReplayTimeline } from './timeline';
 import { createInitialBranchState, runBranchFrame, shouldContinueOverride } from './branchRunner';
 import type { BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayFidelity, ReplayFrame, ReplayValidationReport } from '../types';
+import { convertBgToDisplayUnits } from '../units';
 
 function resolveFidelity(parsedLog: ParsedAnalysisLog): ReplayFidelity {
     return parsedLog.fidelitySummary.coverage
@@ -152,7 +153,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         const adjustedEmulatedBranch = emulatedBranch && latestPoint
             ? {
                 ...emulatedBranch,
-                bg: latestPoint.emulatedBg,
+                bg: convertBgToDisplayUnits(latestPoint.emulatedBg, emulatedBranch.is_mg_dl ? 'mg/dL' : 'mmol/L') ?? latestPoint.emulatedBg,
             }
             : emulatedBranch;
         results.push({
@@ -160,7 +161,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             emulated: adjustedEmulatedBranch,
             derived: latestPoint && emulatedBranch
                 ? {
-                    emulatedBg: latestPoint.emulatedBg,
+                    emulatedBg: convertBgToDisplayUnits(latestPoint.emulatedBg, emulatedBranch.is_mg_dl ? 'mg/dL' : 'mmol/L') ?? latestPoint.emulatedBg,
                     bgOffset: latestPoint.bgOffset,
                     deltaBgi: latestPoint.deltaBgi,
                     activityDelta: latestPoint.activityDelta,

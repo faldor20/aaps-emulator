@@ -17,6 +17,7 @@ import type {
 
 const LARGE_DRIFT_THRESHOLDS = {
     eventualBG: 15,
+    iob: 0.15,
     rate: 0.2,
     duration: 30,
     units: 0.15,
@@ -69,6 +70,7 @@ function compareBranches(reference: EmulationBranch | undefined, candidate: Emul
 
     compareField('bg', reference.bg, candidate.bg, BRANCH_VALIDATION_TOLERANCES.bg, deltas, reasons, 'diverged');
     compareField('eventualBG', reference.eventualBG, candidate.eventualBG, BRANCH_VALIDATION_TOLERANCES.eventualBG, deltas, reasons, 'diverged');
+    compareField('iob', reference.insulin.iob, candidate.insulin.iob, BRANCH_VALIDATION_TOLERANCES.iob, deltas, reasons, 'diverged');
     compareField('rate', reference.rate, candidate.rate, BRANCH_VALIDATION_TOLERANCES.rate, deltas, reasons, 'diverged');
     compareField('duration', reference.duration, candidate.duration, BRANCH_VALIDATION_TOLERANCES.duration, deltas, reasons, 'diverged');
     compareField('units', reference.units, candidate.units, BRANCH_VALIDATION_TOLERANCES.units, deltas, reasons, 'diverged');
@@ -192,6 +194,7 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
         meanAbsBgDelta: meanFrom(bgMean),
         meanAbsEventualBgDelta: meanFrom(eventualBgMean),
         maxAbsEventualBgDelta,
+        maxAbsIobDelta: maxDeltaFromValidation(frames, (deltas) => deltas.iob),
         maxAbsRateDelta: maxDeltaFromValidation(frames, (deltas) => deltas.rate),
         maxAbsDurationDelta: maxDeltaFromValidation(frames, (deltas) => deltas.duration),
         maxAbsUnitsDelta: maxDeltaFromValidation(frames, (deltas) => deltas.units),
@@ -235,6 +238,7 @@ export function collectFidelityWarnings(parsedLog: ParsedAnalysisLog, report: Re
         warnings.push({ code: 'no_logged_results', message: 'No logged determine-basal outputs were available for original replay validation.' });
     } else if (summary.firstOriginalDriftTime !== undefined) {
         const hasLargeDrift = summary.maxAbsEventualBgDelta >= LARGE_DRIFT_THRESHOLDS.eventualBG
+            || summary.maxAbsIobDelta >= LARGE_DRIFT_THRESHOLDS.iob
             || summary.maxAbsRateDelta >= LARGE_DRIFT_THRESHOLDS.rate
             || summary.maxAbsDurationDelta >= LARGE_DRIFT_THRESHOLDS.duration
             || summary.maxAbsUnitsDelta >= LARGE_DRIFT_THRESHOLDS.units

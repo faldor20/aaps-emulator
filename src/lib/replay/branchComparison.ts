@@ -3,6 +3,7 @@ import type { BranchValidation, BranchValidationDelta, BranchValidationTolerance
 export const BRANCH_VALIDATION_TOLERANCES: BranchValidationTolerances = {
     bg: 1,
     eventualBG: 1,
+    iob: 0.05,
     rate: 0.05,
     duration: 0,
     units: 0.05,
@@ -43,6 +44,7 @@ export function compareLoggedAndReplayed(logged: LoggedDetermineBasalOutcome | u
 
     compareField('bg', logged.bg, replayed.bg, BRANCH_VALIDATION_TOLERANCES.bg, deltas, reasons);
     compareField('eventualBG', logged.eventualBG, replayed.eventualBG, BRANCH_VALIDATION_TOLERANCES.eventualBG, deltas, reasons);
+    compareField('iob', logged.IOB, replayed.IOB, BRANCH_VALIDATION_TOLERANCES.iob, deltas, reasons);
     compareField('rate', logged.rate, replayed.rate, BRANCH_VALIDATION_TOLERANCES.rate, deltas, reasons);
     compareField('duration', logged.duration, replayed.duration, BRANCH_VALIDATION_TOLERANCES.duration, deltas, reasons);
     compareField('units', logged.units, replayed.units, BRANCH_VALIDATION_TOLERANCES.units, deltas, reasons);

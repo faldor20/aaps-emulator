@@ -161,7 +161,7 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
     chartResultData = results.map((r) => ({
         time: r.og.currentTime.toISOString(),
         bg: r.og.bg,
-        emulated_bg: r.derived?.emulatedBg,
+        emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
         iob: r.og.insulin.iob,
         emulated_iob: r.emulated?.insulin.iob,
         og_activity: r.og.insulin.activity,
@@ -195,7 +195,7 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
     let max_iob= 0; 
     // biome-ignore lint/complexity/noForEach: <explanation>
     results.forEach(v=>{
-        max_bg = Math.max(max_bg, v.og.bg, v.og.eventualBG, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
+        max_bg = Math.max(max_bg, v.og.bg, v.og.eventualBG, v.emulated?.bg ?? 0, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
         max_iob = Math.max(max_iob, v.og.insulin.iob, v.emulated?.insulin.iob ?? 0);
     } );
 

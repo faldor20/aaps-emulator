@@ -1,5 +1,4 @@
-import {generate as generateJs} from './index.js';
-import { calculateIobArray, calculateIobFromHistory } from '../../kmp/calcEngine';
+import { calculateCanonicalReplayIob, calculateIobArray } from '../../kmp/calcEngine';
 
 
 type Inputs = {
@@ -21,9 +20,9 @@ export function generate(inputs:Inputs, currentIOBOnly:boolean, treatments:any=n
     }
     if (!treatments) {
         if (inputs.history) {
-            return calculateIobFromHistory(inputs.clock, inputs.profile, inputs.history, inputs.history24 ?? [], inputs.autosens, currentIOBOnly);
+            return calculateCanonicalReplayIob(inputs.clock, inputs.profile, inputs.history, inputs.autosens, currentIOBOnly);
         }
-        return generateJs(inputs, currentIOBOnly, treatments);
+        throw new Error('generate() requires canonical history or explicit treatments; legacy JS fallback has been removed from the runtime path');
     }
     return calculateIobArray(inputs.clock, inputs.profile, treatments, currentIOBOnly);
 }

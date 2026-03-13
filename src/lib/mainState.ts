@@ -10,6 +10,7 @@ import type {
 import { atom, computed, type ReadableAtom } from "nanostores";
 import { runReplayEmulation } from './replay/branch';
 import { buildReplayValidationReport } from './replay/validation';
+import { isMmolUnits } from './units';
 
 export const importedLog = atom<boolean>(false);
 export const profileOverrideConfig = atom<OverrideProfile | undefined>(undefined);
@@ -57,6 +58,6 @@ export function initializeAapsState(log: ParsedAnalysisLog, insulinConf: Insulin
     bolusData.set(log.bolusData);
     overriddenStep.set(undefined);
     profileOverrideConfig.set(undefined);
-    is_mg_dl.set(log.steps[0]?.profile.out_units !== "mmol/L");
+    is_mg_dl.set(!isMmolUnits(log.steps[0]?.profile.out_units));
     insulinConfig.set(insulinConf);
 }

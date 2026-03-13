@@ -47,36 +47,6 @@ function toTreatmentEntry(event: ReplayCanonicalEvent): ReplayTimelineTreatmentE
     };
 }
 
-export function buildInferredHistoryFromLoggedResult(frame: ReplayFrame): ReplayHistoryItem[] {
-    const logged = frame.loggedResult;
-    if (!logged) {
-        return [];
-    }
-
-    const timestamp = new Date(logged.deliverAt ?? frame.input.currentTime);
-    const inferredResult: DetermineBasalResult = {
-        temp: logged.temp ?? 'absolute',
-        bg: logged.bg ?? frame.input.glucoseStatus.glucose,
-        tick: '',
-        eventualBG: logged.eventualBG ?? frame.input.glucoseStatus.glucose,
-        targetBG: logged.targetBG ?? frame.input.profile.target_bg,
-        insulinReq: logged.insulinReq ?? 0,
-        deliverAt: timestamp,
-        sensitivityRatio: logged.sensitivityRatio ?? 1,
-        variable_sens: logged.variable_sens ?? frame.input.profile.sens,
-        predBGs: { IOB: [], ZT: [] },
-        COB: frame.input.mealData.mealCOB,
-        IOB: frame.input.iobData[0]?.iob ?? 0,
-        reason: logged.reason ?? '',
-        autoISF_msg: '',
-        units: logged.units,
-        rate: logged.rate,
-        duration: logged.duration,
-    };
-
-    return buildReplayHistory(inferredResult, timestamp);
-}
-
 export function buildCanonicalReplayTimeline(parsedLog: ParsedAnalysisLog): ReplayTimeline {
     const entries: ReplayTimelineEntry[] = [];
 
@@ -131,6 +101,36 @@ export function getTimelineSliceBetween(previousTime: number | undefined, nextTi
 
         return (previousTime === undefined || entry.time > previousTime) && entry.time <= nextTime;
     });
+}
+
+export function buildInferredHistoryFromLoggedResult(frame: ReplayFrame): ReplayHistoryItem[] {
+    const logged = frame.loggedResult;
+    if (!logged) {
+        return [];
+    }
+
+    const timestamp = new Date(logged.deliverAt ?? frame.input.currentTime);
+    const inferredResult: DetermineBasalResult = {
+        temp: logged.temp ?? 'absolute',
+        bg: logged.bg ?? frame.input.glucoseStatus.glucose,
+        tick: '',
+        eventualBG: logged.eventualBG ?? frame.input.glucoseStatus.glucose,
+        targetBG: logged.targetBG ?? frame.input.profile.target_bg,
+        insulinReq: logged.insulinReq ?? 0,
+        deliverAt: timestamp,
+        sensitivityRatio: logged.sensitivityRatio ?? 1,
+        variable_sens: logged.variable_sens ?? frame.input.profile.sens,
+        predBGs: { IOB: [], ZT: [] },
+        COB: frame.input.mealData.mealCOB,
+        IOB: frame.input.iobData[0]?.iob ?? 0,
+        reason: logged.reason ?? '',
+        autoISF_msg: '',
+        units: logged.units,
+        rate: logged.rate,
+        duration: logged.duration,
+    };
+
+    return buildReplayHistory(inferredResult, timestamp);
 }
 
 export function createInferredTreatmentEntries(frameIndex: number, frameTime: number, historyItems: ReplayHistoryItem[]): ReplayTimelineTreatmentEntry[] {
