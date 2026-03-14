@@ -1,11 +1,11 @@
 <script lang="ts">
-import { parseLog} from "$lib/readaapslog";
+    import { createImportedAnalysisSources, joinImportedAnalysisSources, parseAnalysisImport } from "$lib/analysisImport";
     import { importedLog, initializeAapsState } from "$lib/mainState";
     import MainView from "$lib/mainView.svelte";
     import { onMount } from "svelte";
     import { logDB, type LogMetadata } from "$lib/indexdb";
     import StartupSettings from "$lib/startupSettings.svelte";
-    import type { InsulinConfig } from "$lib/types";
+    import type { InsulinConfig, ParsedAnalysisLog } from "$lib/types";
     import { insulinConfigDB } from "$lib/indexDB/indexDB";
     let savedLogs: LogMetadata[] = $state([]);
     let insulinConfig = $state<InsulinConfig>({
@@ -50,29 +50,20 @@ import { parseLog} from "$lib/readaapslog";
                     throw new Error('No analysis log files found. Please select `analysis.log` files or exports containing them.');
                 }
 
-                // Sort all files by name
                 const sortedFiles = analysisFiles.sort((a, b) => a.name.localeCompare(b.name));
-                
-                const logs = await Promise.all(
-                    sortedFiles.map(async (file) => {
-                        const text = await file.text();
-                        return text;
-                    })
-                );
-
-                const logContents = logs.join('\n');
+                const sources = await createImportedAnalysisSources(sortedFiles);
+                const logContents = joinImportedAnalysisSources(sources);
                 const name = sortedFiles.length > 1 
                     ? `${sortedFiles[0].name} - ${sortedFiles[sortedFiles.length - 1].name}` 
                     : sortedFiles[0].name;
-                const parsedData = parseLog(logContents);
+                const parsedData = parseAnalysisImport(sources);
                 console.log("parsedData",parsedData);
-                const logEntry = { name, content: JSON.stringify(parsedData), rawContent: logContents };
-                await logDB.addLog(logEntry as any);
+                await logDB.addParsedLog(name, JSON.stringify(parsedData), sources);
                 console.log("added log to db");
                 // await refreshLogList();
               
               
-                    (initializeAapsState as any)(parsedData, $state.snapshot(insulinConfig), logContents);
+                    initializeAapsState(parsedData, $state.snapshot(insulinConfig), logContents);
                 } catch(e) {
                     console.error("Error initializing state", e);
                 }
@@ -99,8 +90,11 @@ import { parseLog} from "$lib/readaapslog";
 
     const loadSavedLog = async (name: string) => {
         try {
-            const log = await (logDB as any).getLog(name);
-            (initializeAapsState as any)(JSON.parse(log.content), $state.snapshot(insulinConfig), log.rawContent);
+            const log = await logDB.getLoadedLog(name);
+            const sources = log.sources;
+            const parsedData: ParsedAnalysisLog = sources?.length ? parseAnalysisImport(sources) : (JSON.parse(log.content) as ParsedAnalysisLog);
+            const rawContent = log.rawContent ?? (sources?.length ? joinImportedAnalysisSources(sources) : undefined);
+            initializeAapsState(parsedData, $state.snapshot(insulinConfig), rawContent);
         } catch (error) {
             console.error('Error loading log:', error);
             // Handle error appropriately

@@ -15,10 +15,11 @@ Behavior:
 
 Current tracked scenarios:
 
-- `real-v2-analysis`: schema-v2 segment extracted from `test-data/analysis.log`
-- `golden-multi-frame-exact`: `src/lib/fixtures/golden/multi-step-divergence.jsonl`
-- `golden-multi-frame-override`: `src/lib/fixtures/golden/multi-step-divergence.jsonl` with override replay enabled
-- `seeded-fixture`: `src/lib/fixtures/analysis-log.schema-v2.seeded.jsonl`
-- `golden-seeded-exact`: `src/lib/fixtures/golden/seeded-exact.jsonl`
+- `seeded-exact`: `src/lib/fixtures/analysis-log.schema-v3.seeded.jsonl`
+- `seeded-override`: `src/lib/fixtures/analysis-log.schema-v3.seeded.jsonl` with override replay enabled
+- `temp-basal-exact`: `src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl`
+- `temp-basal-override`: `src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl` with override replay enabled
+- `partial-seed-validation-only`: `src/lib/fixtures/analysis-log.schema-v3.partial-seed.jsonl`
+- `determine-only-validation-only`: `src/lib/fixtures/analysis-log.schema-v3.determine-only.jsonl`
 
 When replay performance changes intentionally, regenerate the baseline on the reference machine and commit the updated `test-data/replay-perf-baseline.json`.

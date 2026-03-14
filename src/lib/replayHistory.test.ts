@@ -109,4 +109,18 @@ describe('replayHistory stage 1 helpers', () => {
             minutesrunning: 0,
         });
     });
+
+    it('ignores future temp basal events when resolving earlier current temp state', () => {
+        const history: ReplayHistoryItem[] = [
+            { eventType: 'Temp Basal', rate: 1.5, duration: 30, timestamp: '2024-03-09T06:30:00.000Z' },
+            { eventType: 'Temp Basal', rate: 1.1, duration: 30, timestamp: '2024-03-09T06:00:00.000Z' },
+        ];
+
+        expect(resolveCurrentTempFromHistory(history, { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 }, Date.parse('2024-03-09T06:10:00.000Z'))).toEqual({
+            temp: 'absolute',
+            duration: 20,
+            rate: 1.1,
+            minutesrunning: 10,
+        });
+    });
 });

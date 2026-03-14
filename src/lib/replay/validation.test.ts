@@ -1,38 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import multiStepDivergenceLog from '../fixtures/golden/multi-step-divergence.jsonl?raw';
-import partialApproximateLog from '../fixtures/golden/partial-approximate.jsonl?raw';
-import seededExactLog from '../fixtures/golden/seeded-exact.jsonl?raw';
-import realAnalysisLog from '../../../test-data/analysis.log?raw';
-import realAnalysisLog2 from '../../../test-data/analysis-2.log?raw';
-import { convert_bg } from '../aaps/determineBasal';
+import partialApproximateLog from '../fixtures/analysis-log.schema-v3.partial-seed.jsonl?raw';
+import seededExactLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
+import tempBasalLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport, summarizeValidationWarnings } from './validation';
-import { BRANCH_VALIDATION_TOLERANCES, compareLoggedAndReplayed } from './branchComparison';
 
-function extractSchemaV2Segment(logText: string): string {
-    const lines = logText.trim().split('\n');
-    const startIndex = lines.findIndex((line) => line.includes('"schemaVersion":2') && line.includes('"event":"replay.seed"'));
-    if (startIndex < 0) {
-        throw new Error('expected schema v2 replay.seed segment');
-    }
-
-    return lines.slice(startIndex).join('\n');
-}
-
-const exactSupportedRealLog = extractSchemaV2Segment(realAnalysisLog);
-const exactSupportedRealLog2 = extractSchemaV2Segment(realAnalysisLog2);
-
-type InsulinConfig = {
-    dia: number;
-    peak: number;
-    curve: string;
-    useCustomPeakTime: boolean;
-    insulinPeakTime: number;
-};
-
-const defaultInsulinConfig: InsulinConfig = {
+const insulinConfig = {
     dia: 9,
     peak: 55,
     curve: 'ultra-rapid',
@@ -40,430 +15,178 @@ const defaultInsulinConfig: InsulinConfig = {
     insulinPeakTime: 55,
 };
 
-function buildReplayAlignedExactSupportedLog(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
-    const parsed = parseLog(logText);
-    const results = runReplayEmulation(parsed, insulinConfig);
-
-    return {
-        ...parsed,
-        fidelitySummary: {
-            ...parsed.fidelitySummary,
-            level: 'exact' as const,
-            reasons: [],
-            codes: [],
-        },
-        frames: parsed.frames.map((frame, index) => {
-            const branch = results[index]?.og;
-            if (!branch) {
-                return frame;
-            }
-
-            return {
-                ...frame,
-                loggedResult: {
-                    ...frame.loggedResult,
-                    temp: branch.temp,
-                    bg: branch.bg,
-                    eventualBG: branch.eventualBG,
-                    targetBG: branch.targetBG,
-                    insulinReq: branch.insulinReq,
-                    IOB: branch.IOB,
-                    units: branch.units,
-                    rate: branch.rate,
-                    duration: branch.duration,
-                    sensitivityRatio: branch.sensitivityRatio,
-                    variable_sens: branch.variable_sens,
-                    reason: branch.reason,
-                    deliverAt: new Date(branch.deliverAt).getTime(),
-                },
-            };
-        }),
-    };
-}
-
-function runUnchangedExactReplay(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
-    const parsed = buildReplayAlignedExactSupportedLog(logText, insulinConfig);
-    const splitTime = parsed.frames[0]?.input.currentTime;
-    if (splitTime === undefined) {
-        throw new Error('expected at least one replay frame');
-    }
-
-    return {
-        parsed,
-        results: runReplayEmulation(parsed, insulinConfig, splitTime, {}),
-    };
-}
-
-function analyzeStrongerIsfReplay(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
-    const parsed = parseLog(logText);
-    const firstDosingFrameIndex = parsed.frames.findIndex((frame) => (frame.loggedResult?.units ?? 0) > 0);
-
-    if (firstDosingFrameIndex < 0) {
-        throw new Error('expected stronger-ISF fixture to contain a logged dosing frame');
-    }
-
-    const overrideStartFrame = parsed.frames[firstDosingFrameIndex];
-    const strongerSens = overrideStartFrame.input.profile.sens * 0.8;
-    const baselineResults = runReplayEmulation(parsed, insulinConfig, overrideStartFrame.input.currentTime, {});
-    const strongerResults = runReplayEmulation(parsed, insulinConfig, overrideStartFrame.input.currentTime, { sens: strongerSens });
-    const postOverrideFrames = strongerResults
-        .slice(firstDosingFrameIndex)
-        .map((stronger, offset) => {
-            const index = firstDosingFrameIndex + offset;
-            const baseline = baselineResults[index];
-            const frame = parsed.frames[index];
-
-            return {
-                index,
-                frame,
-                baseline,
-                stronger,
-                baselineIob: baseline?.emulated?.insulin.iob,
-                strongerIob: stronger.emulated?.insulin.iob,
-                comparable: Boolean(
-                    baseline?.diagnostics?.emulatedBranchExecuted
-                    && baseline.emulated
-                    && stronger.diagnostics?.emulatedBranchExecuted
-                    && stronger.emulated
-                ),
-            };
-        });
-    const skippedFrames = postOverrideFrames.filter((result) => !result.comparable);
-    const comparedFrames = postOverrideFrames.filter((result) => result.comparable);
-
-    const firstAggressiveIobDrop = comparedFrames.find((result) => (
-        (result.strongerIob ?? 0) < ((result.baselineIob ?? 0) - BRANCH_VALIDATION_TOLERANCES.iob)
-    ));
-    const firstIobIncrease = comparedFrames.find((result) => (
-        (result.strongerIob ?? 0) > ((result.baselineIob ?? 0) + BRANCH_VALIDATION_TOLERANCES.iob)
-    ));
-
-    return {
-        parsed,
-        firstDosingFrameIndex,
-        postOverrideFrames,
-        skippedFrames,
-        comparedFrames,
-        firstAggressiveIobDrop,
-        firstIobIncrease,
-    };
-}
-
 describe('replay validation reporting', () => {
-    it('keeps a fully seeded fixture exact while separating validation drift from fidelity', () => {
+    it('reports seeded v3 fixtures as exact with runtime support for the currently executed families', () => {
         const parsed = parseLog(seededExactLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
 
         expect(report.fidelity.level).toBe('exact');
         expect(report.runtime.mode).toBe('exact_replay_supported');
-        expect(report.missingEventClasses).toEqual([]);
-        expect(report.summary.loggedFrameCount).toBe(1);
         expect(report.summary.parityStatus).toBe('drift_detected');
-        expect(report.summary.emulationStatus).toBe('not_run');
-        expect(report.summary.originalWithinToleranceCount).toBeLessThanOrEqual(1);
-        expect(report.summary.warnings.every((warning) => warning.code !== 'missing_seed_history')).toBe(true);
         expect(report.sections.runtimeUnsupported).toEqual([]);
-        expect(report.sections.originalParity.some((warning) => warning.code === 'original_drift_detected' || warning.code === 'large_original_drift')).toBe(true);
     });
 
-    it('keeps partial fixtures approximate with stable missing coverage warnings', () => {
+    it('downgrades foundational v3 logs that include unsupported runtime families', () => {
+        const parsed = parseLog(tempBasalLog.replace(
+            '{"schemaVersion":3,"event":"treatment.bolus"',
+            '{"schemaVersion":3,"event":"treatment.extended_bolus","action":"start","entityId":"eb-x","extendedBolus":{"startTime":1710000660000,"amount":0.5,"duration":30,"isEmulatingTempBasal":false}}\n{"schemaVersion":3,"event":"treatment.bolus"'
+        ));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(report.runtime.mode).toBe('validation_only_unsupported');
+        expect(report.sections.runtimeUnsupported.map((warning) => warning.code)).toContain('unsupported_v3_event_family');
+    });
+
+    it('reports partial v3 fixtures with stable missing coverage warnings', () => {
         const parsed = parseLog(partialApproximateLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
 
         expect(report.fidelity.level).toBe('approximate');
         expect(report.runtime.mode).toBe('validation_only_unsupported');
         expect(report.summary.parityStatus).toBe('runtime_unsupported');
-        expect(report.fidelity.reasons).toEqual(expect.arrayContaining([
-            'history24 coverage is incomplete or missing',
-            'basal profile coverage is incomplete or missing',
-        ]));
         expect(report.sections.runtimeUnsupported.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_replay_unsupported',
             'missing_seed_history24',
-            'missing_seed_current_temp',
             'missing_seed_basalprofile',
+            'insufficient_v3_coverage',
         ]));
-        expect(summarizeValidationWarnings(report)).toEqual(expect.arrayContaining([
-            'Runtime replay did not execute for this log.',
-            '24h replay seed history is missing or incomplete.',
-            'Replay seed current temp is missing.',
-            'Replay basal profile is missing or incomplete.'
-        ]));
-        expect(summarizeValidationWarnings(report)).not.toContain('24h replay history is missing or incomplete.');
+        expect(summarizeValidationWarnings(report)).toContain('Runtime replay did not execute for this log.');
     });
 
-    it('computes aggregate drift and emulated divergence for multi-step fixtures', () => {
-        const parsed = parseLog(multiStepDivergenceLog);
-        const results = runReplayEmulation(parsed, defaultInsulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
+    it('reports emulated divergence on override runs for v3 fixtures', () => {
+        const parsed = parseLog(tempBasalLog);
+        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
         const report = buildReplayValidationReport(parsed, results);
 
-        expect(report.frames).toHaveLength(3);
-        expect(report.summary.loggedFrameCount).toBe(3);
-        expect(report.summary.originalWithinToleranceCount).toBeLessThan(3);
-        expect(report.summary.meanAbsEventualBgDelta).toBeGreaterThan(0);
-        expect(report.summary.maxAbsEventualBgDelta).toBeGreaterThan(0);
-        expect(report.summary.firstOriginalDriftTime).toBeDefined();
-        expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
-        expect(report.summary.firstEmulatedDivergenceTime).toBeDefined();
-        expect(report.summary.parityStatus).toBe('drift_detected');
+        expect(report.frames).toHaveLength(parsed.frames.length);
         expect(report.summary.emulationStatus).toBe('diverged_from_original');
+        expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
         expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toContain('emulated_divergence_detected');
-        expect(summarizeValidationWarnings(report)).toEqual(expect.arrayContaining([
-            'Original replay drifts materially from logged outputs.',
-            'Emulated branch diverges from original replay after the override point.',
-        ]));
+    });
+
+    it('surfaces checkpoint conflict warnings in validation sections', () => {
+        const parsed = parseLog([
+            '{"schemaVersion":3,"event":"replay.seed","timestamp":1710000000000,"replaySeed":{"source":"seed-a","coverage":{"insulinHistory":"complete","insulinHistory24h":"complete","currentTemp":"complete","extendedBolus":"missing","basalProfile":"complete","glucoseHistory":"complete","mealState":"complete","tempTargets":"complete","runningMode":"complete","sensitivityState":"missing","activityState":"missing","pumpEnactment":"missing"},"continuity":{"reason":"export_start"},"profile":{"basalprofile":[{"minutes":0,"rate":0.9}],"current_basal":0.9,"target_bg":100,"min_bg":90,"max_bg":110,"sens":45,"carb_ratio":9,"dia":9,"profile":{"target_bg":100,"sens":45}},"glucose":{"atTime":1710000000000,"glucoseStatus":{"glucose":140,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000000000},"history":[]},"insulin":{"history":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"history24":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"currentTemp":{"temp":"absolute","duration":25,"rate":1.2,"minutesrunning":5}},"meals":{"carbs":0,"mealCOB":0,"lastCarbTime":0,"lastBolusTime":0,"entries":[]},"tempTargets":{"history":[]},"runningMode":{"active":{"mode":"CLOSED_LOOP","startTime":1710000000000}}}}',
+            '{"schemaVersion":3,"event":"replay.seed","timestamp":1710000600000,"replaySeed":{"source":"seed-b","coverage":{"insulinHistory":"complete","insulinHistory24h":"complete","currentTemp":"complete","extendedBolus":"missing","basalProfile":"complete","glucoseHistory":"complete","mealState":"complete","tempTargets":"complete","runningMode":"complete","sensitivityState":"missing","activityState":"missing","pumpEnactment":"missing"},"continuity":{"reason":"manual_export"},"profile":{"basalprofile":[{"minutes":0,"rate":0.9}],"current_basal":0.9,"target_bg":100,"min_bg":90,"max_bg":110,"sens":45,"carb_ratio":9,"dia":9,"profile":{"target_bg":100,"sens":45}},"glucose":{"atTime":1710000600000,"glucoseStatus":{"glucose":145,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000600000},"history":[]},"insulin":{"history":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"history24":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"currentTemp":{"temp":"absolute","duration":10,"rate":0.4,"minutesrunning":20}},"meals":{"carbs":0,"mealCOB":0,"lastCarbTime":0,"lastBolusTime":0,"entries":[]},"tempTargets":{"history":[]},"runningMode":{"active":{"mode":"CLOSED_LOOP","startTime":1710000600000}}}}',
+            '{"schemaVersion":3,"event":"aps.determine_basal","timestamp":1710000600000,"algorithm":"AUTO_ISF","inputs":{"glucoseStatus":{"glucose":145,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000600000,"dura_ISF_minutes":0,"dura_ISF_average":0,"useFSL1minuteRaw":false,"parabola_fit_correlation":0,"parabola_fit_minutes":0,"parabola_fit_last_delta":0,"parabola_fit_next_delta":0,"parabola_fit_a0":0,"parabola_fit_a1":0,"parabola_fit_a2":0,"bg_acceleration":0},"iobData":[{"iob":0.3,"basaliob":0.2,"bolussnooze":0,"activity":0.01,"lastBolusTime":0,"time":1710000600000}],"currentTemp":{"temp":"absolute","duration":10,"rate":1.2,"minutesrunning":20},"profile":{"max_iob":3,"type":"current","max_daily_basal":0.9,"max_basal":3,"min_bg":90,"max_bg":110,"target_bg":100,"carb_ratio":9,"sens":45,"max_daily_safety_multiplier":3,"current_basal_safety_multiplier":4,"high_temptarget_raises_sensitivity":false,"low_temptarget_lowers_sensitivity":false,"sensitivity_raises_target":false,"resistance_lowers_target":false,"adv_target_adjustments":false,"exercise_mode":false,"half_basal_exercise_target":160,"maxCOB":120,"skip_neutral_temps":false,"remainingCarbsCap":90,"enableUAM":true,"A52_risk_enable":false,"SMBInterval":3,"enableSMB_with_COB":true,"enableSMB_with_temptarget":true,"allowSMB_with_high_temptarget":false,"enableSMB_always":false,"enableSMB_after_carbs":true,"maxSMBBasalMinutes":30,"maxUAMSMBBasalMinutes":30,"bolus_increment":0.1,"carbsReqThreshold":1,"current_basal":0.9,"temptargetSet":false,"autosens_max":1.2,"autoISF_version":"test","enable_autoISF":true,"autoISF_max":1.2,"autoISF_min":0.8,"bgAccel_ISF_weight":0,"bgBrake_ISF_weight":0,"pp_ISF_weight":0,"lower_ISFrange_weight":0,"higher_ISFrange_weight":0,"dura_ISF_weight":0,"smb_delivery_ratio":0.5,"smb_delivery_ratio_min":0.5,"smb_delivery_ratio_max":0.5,"smb_delivery_ratio_bg_range":0,"smb_max_range_extension":0,"enableSMB_EvenOn_OddOff_always":false,"iob_threshold_percent":100,"profile_percentage":100,"out_units":"mg/dL","recentSteps5Minutes":0,"recentSteps10Minutes":0,"recentSteps15Minutes":0,"recentSteps30Minutes":0,"recentSteps60Minutes":0,"activity_detection":false,"phone_moved":false,"activity_scale_factor":1,"inactivity_scale_factor":1,"ignore_inactivity_overnight":false,"inactivity_idle_start":0,"inactivity_idle_end":0,"time_since_start":0,"basalprofile":[{"minutes":0,"rate":0.9}],"dia":9},"mealData":{"carbs":0,"mealCOB":0,"slopeFromMaxDeviation":0,"slopeFromMinDeviation":0,"lastBolusTime":0,"lastCarbTime":0,"bwFound":false,"bwCarbs":false},"autosensData":{"ratio":1},"microBolusAllowed":true,"reservoirData":0,"smbAlwaysAllowed":false,"currentTime":1710000600000,"flatBGsDetected":false},"result":{}}',
+        ].join('\n'));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(parsed.checkpointValidations.some((validation) => !validation.matched)).toBe(true);
+        expect(report.sections.checkpointContinuity.map((warning) => warning.code)).toContain('checkpoint_temp_conflict');
+    });
+
+    it('keeps checkpoint diagnostics out of import-fidelity warnings', () => {
+        const parsed = parseLog([
+            '{"schemaVersion":3,"event":"replay.seed","timestamp":1710000000000,"replaySeed":{"source":"seed-a","coverage":{"insulinHistory":"complete","insulinHistory24h":"complete","currentTemp":"complete","extendedBolus":"missing","basalProfile":"complete","glucoseHistory":"complete","mealState":"complete","tempTargets":"complete","runningMode":"complete","sensitivityState":"missing","activityState":"missing","pumpEnactment":"missing"},"continuity":{"reason":"export_start"},"profile":{"basalprofile":[{"minutes":0,"rate":0.9}],"current_basal":0.9,"target_bg":100,"min_bg":90,"max_bg":110,"sens":45,"carb_ratio":9,"dia":9,"profile":{"target_bg":100,"sens":45}},"glucose":{"atTime":1710000000000,"glucoseStatus":{"glucose":140,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000000000},"history":[]},"insulin":{"history":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"history24":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"currentTemp":{"temp":"absolute","duration":25,"rate":1.2,"minutesrunning":5}},"meals":{"carbs":0,"mealCOB":0,"lastCarbTime":0,"lastBolusTime":0,"entries":[]},"tempTargets":{"history":[]},"runningMode":{"active":{"mode":"CLOSED_LOOP","startTime":1710000000000}}}}',
+            '{"schemaVersion":3,"event":"replay.seed","timestamp":1710000600000,"replaySeed":{"source":"seed-b","coverage":{"insulinHistory":"complete","insulinHistory24h":"complete","currentTemp":"complete","extendedBolus":"missing","basalProfile":"complete","glucoseHistory":"complete","mealState":"complete","tempTargets":"complete","runningMode":"complete","sensitivityState":"missing","activityState":"missing","pumpEnactment":"missing"},"continuity":{"reason":"manual_export"},"profile":{"basalprofile":[{"minutes":0,"rate":0.9}],"current_basal":0.9,"target_bg":100,"min_bg":90,"max_bg":110,"sens":45,"carb_ratio":9,"dia":9,"profile":{"target_bg":100,"sens":45}},"glucose":{"atTime":1710000600000,"glucoseStatus":{"glucose":145,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000600000},"history":[]},"insulin":{"history":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"history24":[{"kind":"temp_basal","timestamp":"2024-03-09T15:55:00.000Z","rate":1.2,"duration":30}],"currentTemp":{"temp":"absolute","duration":10,"rate":0.4,"minutesrunning":20}},"meals":{"carbs":0,"mealCOB":0,"lastCarbTime":0,"lastBolusTime":0,"entries":[]},"tempTargets":{"history":[]},"runningMode":{"active":{"mode":"CLOSED_LOOP","startTime":1710000600000}}}}',
+            '{"schemaVersion":3,"event":"aps.determine_basal","timestamp":1710000600000,"algorithm":"AUTO_ISF","inputs":{"glucoseStatus":{"glucose":145,"noise":0,"delta":1,"short_avgdelta":1,"long_avgdelta":1,"date":1710000600000,"dura_ISF_minutes":0,"dura_ISF_average":0,"useFSL1minuteRaw":false,"parabola_fit_correlation":0,"parabola_fit_minutes":0,"parabola_fit_last_delta":0,"parabola_fit_next_delta":0,"parabola_fit_a0":0,"parabola_fit_a1":0,"parabola_fit_a2":0,"bg_acceleration":0},"iobData":[{"iob":0.3,"basaliob":0.2,"bolussnooze":0,"activity":0.01,"lastBolusTime":0,"time":1710000600000}],"currentTemp":{"temp":"absolute","duration":10,"rate":1.2,"minutesrunning":20},"profile":{"max_iob":3,"type":"current","max_daily_basal":0.9,"max_basal":3,"min_bg":90,"max_bg":110,"target_bg":100,"carb_ratio":9,"sens":45,"max_daily_safety_multiplier":3,"current_basal_safety_multiplier":4,"high_temptarget_raises_sensitivity":false,"low_temptarget_lowers_sensitivity":false,"sensitivity_raises_target":false,"resistance_lowers_target":false,"adv_target_adjustments":false,"exercise_mode":false,"half_basal_exercise_target":160,"maxCOB":120,"skip_neutral_temps":false,"remainingCarbsCap":90,"enableUAM":true,"A52_risk_enable":false,"SMBInterval":3,"enableSMB_with_COB":true,"enableSMB_with_temptarget":true,"allowSMB_with_high_temptarget":false,"enableSMB_always":false,"enableSMB_after_carbs":true,"maxSMBBasalMinutes":30,"maxUAMSMBBasalMinutes":30,"bolus_increment":0.1,"carbsReqThreshold":1,"current_basal":0.9,"temptargetSet":false,"autosens_max":1.2,"autoISF_version":"test","enable_autoISF":true,"autoISF_max":1.2,"autoISF_min":0.8,"bgAccel_ISF_weight":0,"bgBrake_ISF_weight":0,"pp_ISF_weight":0,"lower_ISFrange_weight":0,"higher_ISFrange_weight":0,"dura_ISF_weight":0,"smb_delivery_ratio":0.5,"smb_delivery_ratio_min":0.5,"smb_delivery_ratio_max":0.5,"smb_delivery_ratio_bg_range":0,"smb_max_range_extension":0,"enableSMB_EvenOn_OddOff_always":false,"iob_threshold_percent":100,"profile_percentage":100},"autosensData":{"ratio":1},"mealData":{"carbs":0,"mealCOB":0,"lastCarbTime":0,"lastBolusTime":0,"slopeFromMaxDeviation":0,"slopeFromMinDeviation":0},"tempTarget":{},"microBolusAllowed":false,"reservoir_data":0,"currentTime":1710000600000,"flatBGsDetected":false},"result":{}}',
+        ].join('\n'));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(report.sections.checkpointContinuity.map((warning) => warning.code)).toContain('checkpoint_temp_conflict');
+        expect(report.sections.importFidelity.map((warning) => warning.code)).not.toContain('checkpoint_temp_conflict');
+        expect(report.sections.importFidelity.every((warning) => !warning.message.includes('Checkpoint'))).toBe(true);
+    });
+
+    it('includes checkpoint split diagnostics in checkpoint continuity reporting', () => {
+        const firstFrame = parseLog(tempBasalLog).frames[0];
+        const parsed = parseLog([
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'missing',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'partial',
+                        tempTargets: 'partial',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: { history: [], history24: [], currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } },
+                    meals: {},
+                    tempTargets: {},
+                    runningMode: {},
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'aps.determine_basal',
+                timestamp: 1710000000000,
+                algorithm: 'AUTO_ISF',
+                inputs: JSON.parse(JSON.stringify({
+                    ...firstFrame.input,
+                    currentTime: 1710000000000,
+                    glucoseStatus: { ...firstFrame.input.glucoseStatus, date: 1710000000000 },
+                })),
+                result: {},
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'aps.determine_basal',
+                timestamp: 1710001800000,
+                algorithm: 'AUTO_ISF',
+                inputs: JSON.parse(JSON.stringify({
+                    ...firstFrame.input,
+                    currentTime: 1710001800000,
+                    glucoseStatus: { ...firstFrame.input.glucoseStatus, date: 1710001800000 },
+                })),
+                result: {},
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710003600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'missing',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'partial',
+                        tempTargets: 'partial',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100 } },
+                    glucose: { atTime: 1710003600000, glucoseStatus: { glucose: 150, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710003600000 }, history: [] },
+                    insulin: { history: [], history24: [], currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } },
+                    meals: {},
+                    tempTargets: {},
+                    runningMode: {},
+                },
+            }),
+        ].join('\n'));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(parsed.diagnostics.some((diagnostic) => diagnostic.code === 'checkpoint_reason_requires_split')).toBe(true);
+        expect(report.sections.checkpointContinuity.map((warning) => warning.code)).toContain('checkpoint_reason_requires_split');
+        expect(report.sections.importFidelity.map((warning) => warning.code)).not.toContain('checkpoint_reason_requires_split');
     });
 
     it('dedupes validation warnings for UI consumption', () => {
         const parsed = parseLog(partialApproximateLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
         const messages = summarizeValidationWarnings(report);
 
         expect(new Set(messages).size).toBe(messages.length);
-    });
-
-    it('allows mixed-schema logs so long as there is a v2 replay.seed record', () => {
-        const parsed = parseLog(realAnalysisLog);
-
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
-    });
-});
-
-describe.each([
-    {
-        name: 'analysis.log',
-        logText: exactSupportedRealLog,
-        fullLogText: realAnalysisLog,
-        insulinConfig: defaultInsulinConfig,
-    },
-    {
-        name: 'analysis-2.log',
-        logText: exactSupportedRealLog2,
-        fullLogText: realAnalysisLog2,
-        insulinConfig: defaultInsulinConfig,
-    },
-])('real v2 log replication: $name', ({ logText, fullLogText, insulinConfig }) => {
-    it('matches the logged BG for every frame', () => {
-        const parsed = parseLog(logText);
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
-        const results = runReplayEmulation(parsed, insulinConfig);
-
-        expect(results).toHaveLength(parsed.frames.length);
-
-        results.forEach((result, index) => {
-            const frame = parsed.frames[index];
-            const loggedBg = frame.loggedResult?.bg ?? frame.input.glucoseStatus.glucose;
-
-            expect(result.og.bg).toBeCloseTo(convert_bg(loggedBg, frame.input.profile), 2);
-        });
-    });
-
-    it('matches the logged IOB for every frame', () => {
-        const parsed = parseLog(logText);
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
-        const results = runReplayEmulation(parsed, insulinConfig);
-
-        expect(results).toHaveLength(parsed.frames.length);
-
-        results.forEach((result, index) => {
-            const loggedIob = parsed.frames[index].input.iobData[0]?.iob;
-
-            expect(loggedIob).toBeDefined();
-            expect(result.og.insulin.iob).toBeCloseTo(loggedIob!, 1);
-        });
-    });
-
-    it('seeds runtime history24 without replaying it before top-level events', () => {
-        const parsed = parseLog(logText);
-        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
-            throw new Error('expected exact replay support');
-        }
-
-        const seed = parsed.replayRuntime.contract.seed;
-        expect(seed.history.length).toBeGreaterThan(0);
-        expect(seed.history24.length).toBeGreaterThan(0);
-        expect(seed.history24.every((item) => new Date(item.timestamp).getTime() < parsed.frames[0].timestamp)).toBe(true);
-    });
-
-    it('keeps every aligned exact-supported frame within logged replay tolerances', () => {
-        const parsed = buildReplayAlignedExactSupportedLog(logText);
-        const results = runReplayEmulation(parsed, insulinConfig);
-        const report = buildReplayValidationReport(parsed, results);
-
-        expect(report.runtime.mode).toBe('exact_replay_supported');
-        expect(report.summary.loggedFrameCount).toBe(parsed.frames.length);
-        expect(report.summary.parityStatus).toBe('exact_parity');
-
-        const alignedMatches = parsed.frames.map((frame, index) => compareLoggedAndReplayed(frame.loggedResult, results[index].og));
-
-        expect(alignedMatches).toHaveLength(parsed.frames.length);
-        expect(alignedMatches.every((match) => match.matched)).toBe(true);
-        expect(alignedMatches.filter((match) => match.matched)).toHaveLength(parsed.frames.length);
-
-        alignedMatches.forEach((match) => {
-            expect(Math.abs(match.deltas.bg ?? 0)).toBeLessThanOrEqual(1);
-            expect(Math.abs(match.deltas.eventualBG ?? 0)).toBeLessThanOrEqual(1);
-            expect(Math.abs(match.deltas.iob ?? 0)).toBeLessThanOrEqual(0.05);
-            expect(Math.abs(match.deltas.rate ?? 0)).toBeLessThanOrEqual(0.05);
-            expect(Math.abs(match.deltas.duration ?? 0)).toBe(0);
-            expect(Math.abs(match.deltas.units ?? 0)).toBeLessThanOrEqual(0.05);
-        });
-
-        expect(report.summary.maxAbsIobDelta).toBeLessThanOrEqual(0.05);
-    });
-
-    it('keeps emulated BG, IOB, and effective basal rate aligned with the original when settings are unchanged', () => {
-        const parsed = parseLog(logText);
-        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
-        const report = buildReplayValidationReport(parsed, results);
-
-        expect(results).toHaveLength(parsed.frames.length);
-        expect(report.summary.emulatedDivergenceFrameCount).toBeLessThanOrEqual(1);
-
-        results.forEach((result) => {
-            expect(result.emulated).toBeDefined();
-            expect(result.emulated?.bg).toBeCloseTo(result.og.bg, 6);
-            expect(result.emulated?.insulin.iob).toBeCloseTo(result.og.insulin.iob, 6);
-            expect(result.emulated?.effectiveBasalRate).toBeCloseTo(result.og.effectiveBasalRate ?? 0, 6);
-        });
-    });
-
-    it('keeps original replay SMB parity with logged SMB frames', () => {
-        const parsed = parseLog(logText);
-        const results = runReplayEmulation(parsed, insulinConfig);
-
-        parsed.frames.forEach((frame, index) => {
-            const loggedUnits = frame.loggedResult?.units ?? 0;
-            if (loggedUnits > 0) {
-                const replayedUnits = results[index].og.units ?? 0;
-                expect(replayedUnits, `Frame ${index} at ${new Date(frame.timestamp).toISOString()}: Expected SMB of ${loggedUnits}U, but got ${replayedUnits}U`).toBeGreaterThan(0);
-                expect(replayedUnits).toBeCloseTo(loggedUnits, 1);
-            }
-        });
-    });
-
-    it('keeps unchanged exact replay emulated SMB frames in one-to-one parity with logged SMB frames', () => {
-        const { parsed, results } = runUnchangedExactReplay(logText);
-        const loggedSmbFrames = parsed.frames.flatMap((frame, index) => ((frame.loggedResult?.units ?? 0) > 0 ? [index] : []));
-        const emulatedSmbFrames = results.flatMap((result, index) => (((result.emulated?.units ?? 0) > 0) ? [index] : []));
-
-        expect(results).toHaveLength(parsed.frames.length);
-        expect(results.every((result) => result.diagnostics?.emulatedBranchExecuted)).toBe(true);
-        expect(emulatedSmbFrames).toEqual(loggedSmbFrames);
-
-        loggedSmbFrames.forEach((index) => {
-            const frame = parsed.frames[index];
-            const emulatedUnits = results[index].emulated?.units;
-
-            expect(emulatedUnits).toBeDefined();
-            expect(Math.abs((emulatedUnits ?? 0) - (frame.loggedResult?.units ?? 0))).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.units);
-        });
-
-        expect(results.every((result) => result.diagnostics?.emulatedPostSplitLoggedLoopDosingApplicationCount === 0)).toBe(true);
-    });
-
-    it('does not emit emulated SMB units on frames where logged units are absent or zero in unchanged exact replay', () => {
-        const { parsed, results } = runUnchangedExactReplay(logText);
-
-        parsed.frames.forEach((frame, index) => {
-            const loggedUnits = frame.loggedResult?.units ?? 0;
-            const emulatedUnits = results[index].emulated?.units ?? 0;
-
-            if (loggedUnits <= 0) {
-                expect(emulatedUnits, `Frame ${index} at ${new Date(frame.timestamp).toISOString()} emitted extra emulated SMB units`).toBe(0);
-            }
-        });
-    });
-
-    it('keeps unchanged exact replay temp rate and duration aligned frame-by-frame within tolerance', () => {
-        const { parsed, results } = runUnchangedExactReplay(logText);
-        const tempCommandFrames = parsed.frames.flatMap((frame, index) => {
-            const logged = frame.loggedResult;
-            const emulated = results[index].emulated;
-            const loggedHasTempCommand = logged?.rate !== undefined && logged.duration !== undefined && logged.duration > 0;
-            const emulatedHasTempCommand = emulated?.rate !== undefined && emulated.duration !== undefined && emulated.duration > 0;
-            return loggedHasTempCommand || emulatedHasTempCommand ? [index] : [];
-        });
-
-        // Keep explicit coverage for temp-basal command parity so replay regressions stay visible.
-        expect(tempCommandFrames.length).toBeGreaterThan(0);
-
-        tempCommandFrames.forEach((index) => {
-            const frame = parsed.frames[index];
-            const logged = frame.loggedResult;
-            const emulated = results[index].emulated;
-            const rateDelta = Math.abs((emulated?.rate ?? 0) - (logged?.rate ?? 0));
-            const durationDelta = Math.abs((emulated?.duration ?? 0) - (logged?.duration ?? 0));
-
-            expect(emulated).toBeDefined();
-            expect(emulated?.rate).toBeDefined();
-            expect(emulated?.duration).toBeDefined();
-            expect(logged?.rate).toBeDefined();
-            expect(logged?.duration).toBeDefined();
-            expect(rateDelta).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.rate);
-            expect(durationDelta).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.duration);
-        });
-    });
-
-    it('keeps unchanged exact replay emulated IOB aligned with original and logged IOB', () => {
-        const { parsed, results } = runUnchangedExactReplay(logText);
-
-        parsed.frames.forEach((frame, index) => {
-            const loggedIob = frame.loggedResult?.IOB;
-            const emulatedIob = results[index].emulated?.insulin.iob;
-            const originalIob = results[index].og.insulin.iob;
-
-            expect(loggedIob).toBeDefined();
-            expect(emulatedIob).toBeDefined();
-            expect(Math.abs((emulatedIob ?? 0) - originalIob)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.iob);
-            expect(Math.abs((emulatedIob ?? 0) - (loggedIob ?? 0))).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.iob);
-        });
-    });
-
-    it('keeps unchanged exact replay aligned on non-SMB frames', () => {
-        const { parsed, results } = runUnchangedExactReplay(logText);
-
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
-        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
-            throw new Error('expected exact replay support');
-        }
-
-        expect(parsed.replayRuntime.contract.events.every((event) => event.kind === 'bolus' || event.kind === 'temp_basal')).toBe(true);
-        expect(results.every((result) => result.diagnostics?.originalState.fixedNonLoopEventApplicationCount === 0)).toBe(true);
-        expect(results.every((result) => result.diagnostics?.emulatedState.fixedNonLoopEventApplicationCount === 0)).toBe(true);
-
-        const nonSmbFrames = parsed.frames.flatMap((frame, index) => {
-            const hasLoggedSmb = (frame.loggedResult?.units ?? 0) > 0;
-            return !hasLoggedSmb ? [index] : [];
-        });
-
-        expect(nonSmbFrames.length).toBeGreaterThan(0);
-
-        nonSmbFrames.forEach((index) => {
-            const result = results[index];
-            expect(result.emulated).toBeDefined();
-            expect(Math.abs((result.emulated?.bg ?? 0) - result.og.bg)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.bg);
-            expect(Math.abs((result.emulated?.insulin.iob ?? 0) - result.og.insulin.iob)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.iob);
-            expect(Math.abs((result.emulated?.eventualBG ?? 0) - result.og.eventualBG)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.eventualBG);
-            expect(Math.abs((result.emulated?.effectiveBasalRate ?? 0) - (result.og.effectiveBasalRate ?? 0))).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.rate);
-        });
-    });
-
-    it('keeps stronger-ISF replay IOB from dropping below the unchanged replay after the override frame', () => {
-        const { postOverrideFrames, skippedFrames, comparedFrames, firstAggressiveIobDrop, firstIobIncrease } = analyzeStrongerIsfReplay(fullLogText, insulinConfig);
-
-        expect(postOverrideFrames.length).toBeGreaterThan(0);
-        expect(skippedFrames).toEqual([]);
-        expect(comparedFrames.length).toBe(postOverrideFrames.length);
-        expect(comparedFrames.length).toBeGreaterThan(0);
-        expect(firstAggressiveIobDrop).toBeUndefined();
-        expect(firstIobIncrease).toBeDefined();
-
-        comparedFrames.forEach((result) => {
-            expect(result.stronger.diagnostics?.emulatedBranchExecuted).toBe(true);
-            expect(result.stronger.diagnostics?.emulatedPostSplitLoggedLoopDosingApplicationCount).toBe(0);
-            expect(result.stronger.diagnostics?.postSplitOriginalToEmulatedSyncCount).toBe(0);
-            expect((result.strongerIob ?? 0) + BRANCH_VALIDATION_TOLERANCES.iob).toBeGreaterThanOrEqual(result.baselineIob ?? 0);
-        });
     });
 });

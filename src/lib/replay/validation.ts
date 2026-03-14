@@ -164,6 +164,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         sections: {
             runtimeUnsupported: [],
             importFidelity: [],
+            checkpointContinuity: [],
             originalParity: [],
             emulatedDivergence: [],
         },
@@ -173,8 +174,6 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
 
 function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCode): ReplayValidationWarning | undefined {
     switch (reasonCode) {
-        case 'unsupported_schema_version':
-            return { code: 'unsupported_schema_version', message: 'Runtime replay supports only schema v2 logs.' };
         case 'missing_replay_frames':
             return { code: 'missing_replay_frames', message: 'Runtime replay requires at least one determine-basal frame.' };
         case 'missing_replay_seed':
@@ -187,10 +186,27 @@ function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCod
             return { code: 'missing_seed_current_temp', message: 'Replay seed current temp is missing.' };
         case 'missing_seed_basalprofile':
             return { code: 'missing_seed_basalprofile', message: 'Replay basal profile is missing or incomplete.' };
+        case 'missing_seed_profile_snapshot':
+            return { code: 'missing_seed_profile_snapshot', message: 'Replay seed effective profile snapshot is missing.' };
+        case 'missing_seed_running_mode':
+            return { code: 'missing_seed_running_mode', message: 'Replay seed running mode is missing.' };
         case 'seed_event_conflict':
             return { code: 'seed_event_conflict', message: 'Replay seed conflicts with top-level canonical events.' };
         case 'seed_contract_invalid':
             return { code: 'seed_contract_invalid', message: 'Replay seed failed runtime contract validation.' };
+        case 'missing_required_v3_event_stream':
+            return { code: 'missing_required_v3_event_stream', message: 'Required v3 top-level event streams are missing for runtime replay.' };
+        case 'unsupported_seed_active_extended_bolus':
+            return {
+                code: 'unsupported_seed_active_extended_bolus',
+                message: 'Replay bootstrap seed contains active extended bolus state that runtime replay cannot represent exactly.',
+            };
+        case 'insufficient_v3_coverage':
+            return { code: 'insufficient_v3_coverage', message: 'Replay seed coverage is insufficient for exact v3 runtime replay.' };
+        case 'unsupported_v3_event_family':
+            return { code: 'unsupported_v3_event_family', message: 'Imported v3 event families exceed current runtime support.' };
+        case 'continuity_conflict':
+            return { code: 'continuity_conflict', message: 'Checkpoint or continuity conflicts downgrade exact runtime replay support.' };
         default:
             return undefined;
     }
@@ -209,6 +225,16 @@ const IMPORT_FIDELITY_WARNING_BY_CODE = {
     missing_basal_profile: { code: 'missing_basal_profile', message: 'Replay basal profile is missing or incomplete.' },
     partial_temp_coverage: { code: 'partial_temp_coverage', message: 'Temp basal replay coverage is partial and may affect fidelity.' },
 } as const satisfies Partial<Record<string, ReplayValidationWarning>>;
+
+const CHECKPOINT_CONTINUITY_DIAGNOSTIC_CODES = new Set([
+    'checkpoint_reason_requires_split',
+    'checkpoint_temp_conflict',
+    'checkpoint_profile_conflict',
+    'checkpoint_extended_bolus_conflict',
+    'checkpoint_running_mode_conflict',
+    'checkpoint_temp_target_conflict',
+    'checkpoint_meal_conflict',
+]);
 
 /**
  * Collapses per-frame validation into the summary shown by tests and UI.
@@ -325,6 +351,7 @@ function collectImportFidelityWarnings(parsedLog: ParsedAnalysisLog, report: Rep
 
     const diagnosticWarnings = parsedLog.diagnostics
         .filter((diagnostic) => diagnostic.severity === 'warning')
+        .filter((diagnostic) => !CHECKPOINT_CONTINUITY_DIAGNOSTIC_CODES.has(diagnostic.code))
         .filter((diagnostic) => !(report.runtime.mode === 'validation_only_unsupported' && ELIGIBILITY_FIDELITY_CODES.has(diagnostic.code)))
         .map((diagnostic) => diagnostic.message);
 
@@ -366,6 +393,30 @@ function collectOriginalParityWarnings(report: ReplayValidationReport): ReplayVa
     return dedupeWarnings(warnings);
 }
 
+function collectCheckpointContinuityWarnings(parsedLog: ParsedAnalysisLog): ReplayValidationWarning[] {
+    const warnings: ReplayValidationWarning[] = [];
+
+    for (const diagnostic of parsedLog.checkpointValidations.flatMap((validation) => validation.conflictDiagnostics)) {
+        warnings.push({
+            code: diagnostic.code,
+            message: diagnostic.message,
+        });
+    }
+
+    for (const diagnostic of parsedLog.diagnostics) {
+        if (!CHECKPOINT_CONTINUITY_DIAGNOSTIC_CODES.has(diagnostic.code)) {
+            continue;
+        }
+
+        warnings.push({
+            code: diagnostic.code,
+            message: diagnostic.message,
+        });
+    }
+
+    return dedupeWarnings(warnings);
+}
+
 function collectEmulatedDivergenceWarnings(report: ReplayValidationReport): ReplayValidationWarning[] {
     const warnings: ReplayValidationWarning[] = [];
 
@@ -383,6 +434,7 @@ function buildValidationSections(parsedLog: ParsedAnalysisLog, report: ReplayVal
     return {
         runtimeUnsupported: collectRuntimeUnsupportedWarnings(report),
         importFidelity: collectImportFidelityWarnings(parsedLog, report),
+        checkpointContinuity: collectCheckpointContinuityWarnings(parsedLog),
         originalParity: collectOriginalParityWarnings(report),
         emulatedDivergence: collectEmulatedDivergenceWarnings(report),
     };
@@ -394,6 +446,8 @@ function formatSectionHeading(key: keyof ReplayValidationSections): string {
             return 'Runtime unsupported';
         case 'importFidelity':
             return 'Import fidelity';
+        case 'checkpointContinuity':
+            return 'Checkpoint continuity';
         case 'originalParity':
             return 'Original parity';
         case 'emulatedDivergence':
@@ -430,6 +484,7 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
             warnings: dedupeWarnings([
                 ...sections.runtimeUnsupported,
                 ...sections.importFidelity,
+                ...sections.checkpointContinuity,
                 ...sections.originalParity,
                 ...sections.emulatedDivergence,
             ]),
@@ -455,6 +510,7 @@ export function formatValidationSections(report: ReplayValidationReport): string
     const orderedSections: (keyof ReplayValidationSections)[] = [
         'runtimeUnsupported',
         'importFidelity',
+        'checkpointContinuity',
         'originalParity',
         'emulatedDivergence',
     ];

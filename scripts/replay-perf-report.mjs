@@ -11,16 +11,22 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 const DEFAULT_BASELINE_PATH = join(REPO_ROOT, 'test-data', 'replay-perf-baseline.json');
 const DEFAULT_SCENARIOS = [
-    { name: 'real-v2-analysis', fixturePath: join(REPO_ROOT, 'test-data', 'analysis.log') },
-    { name: 'golden-multi-frame-exact', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'golden', 'multi-step-divergence.jsonl') },
+    { name: 'seeded-exact', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.seeded.jsonl') },
     {
-        name: 'golden-multi-frame-override',
-        fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'golden', 'multi-step-divergence.jsonl'),
+        name: 'seeded-override',
+        fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.seeded.jsonl'),
         overrideStartTime: 1710000000000,
         overrideProfile: { sens: 38 },
     },
-    { name: 'seeded-fixture', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v2.seeded.jsonl') },
-    { name: 'golden-seeded-exact', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'golden', 'seeded-exact.jsonl') },
+    { name: 'temp-basal-exact', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.temp-basal.jsonl') },
+    {
+        name: 'temp-basal-override',
+        fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.temp-basal.jsonl'),
+        overrideStartTime: 1710000000000,
+        overrideProfile: { sens: 38 },
+    },
+    { name: 'partial-seed-validation-only', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.partial-seed.jsonl') },
+    { name: 'determine-only-validation-only', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.determine-only.jsonl') },
 ];
 
 async function resolveViteNodePath() {
@@ -159,6 +165,10 @@ function compareToBaseline(baseline, measurements, machine) {
         scenarios: measurements.map((measurement) => {
             const scenarioBaseline = baselineByName.get(measurement.name);
             if (!scenarioBaseline) {
+                return { name: measurement.name, status: 'missing_baseline' };
+            }
+
+            if ((scenarioBaseline.sampleBatchCount ?? baseline.sampleBatchCount ?? 1) !== measurement.sampleBatchCount) {
                 return { name: measurement.name, status: 'missing_baseline' };
             }
 

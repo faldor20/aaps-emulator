@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import sampleAnalysisLog from './fixtures/analysis-log.sample.jsonl?raw';
+import determineOnlyLog from './fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
 import { generate } from './aaps/iob';
 import { applyIobDelta, buildIobDelta, calculateBgi, mirrorIobToZeroTemp } from './iobOverride';
 import { buildReplayHistory, resolveBasalProfile } from './replayHistory';
@@ -82,7 +82,7 @@ describe('iobOverride', () => {
     });
 
     it('merges the delta back into iobData without losing zero-temp values', () => {
-        const parsed = parseLog(sampleAnalysisLog);
+        const parsed = parseLog(determineOnlyLog);
         const [step] = parsed.steps;
 
         const current = buildBolusOnlyIob(step.iobData[0].time, step.profile.current_basal, 1);

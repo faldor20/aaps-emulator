@@ -175,7 +175,13 @@ export function canonicalizeSeededCurrentTemp(currentTemp: CurrentTemp | undefin
 }
 
 export function resolveCurrentTempFromHistory(history: readonly ReplayHistoryItem[], fallback: CurrentTemp, now: number): CurrentTemp {
-    const latestTemp = history.find((item): item is Extract<ReplayHistoryItem, { eventType: 'Temp Basal' }> => 'eventType' in item && item.eventType === 'Temp Basal');
+    const latestTemp = history.find((item): item is Extract<ReplayHistoryItem, { eventType: 'Temp Basal' }> => {
+        if (!('eventType' in item) || item.eventType !== 'Temp Basal') {
+            return false;
+        }
+
+        return new Date(item.timestamp).getTime() <= now;
+    });
 
     if (!latestTemp) {
         return fallback;

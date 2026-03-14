@@ -20,10 +20,10 @@ type ScenarioInput = {
     overrideProfile?: Record<string, number>;
 };
 
-function extractSchemaV2Segment(logText: string): string {
-    const lines = logText.trim().split('\n');
-    const startIndex = lines.findIndex((line) => line.includes('"schemaVersion":2') && line.includes('"event":"replay.seed"'));
-    return startIndex >= 0 ? lines.slice(startIndex).join('\n') : logText;
+function scenarioSampleBatchCount(baseSampleBatchCount: number, runtimeMode: string): number {
+    return runtimeMode === 'validation_only_unsupported'
+        ? baseSampleBatchCount * 200
+        : baseSampleBatchCount;
 }
 
 function parseArgs(argv: string[]): { scenarios: ScenarioInput[]; warmupIterations: number; measurementIterations: number; sampleBatchCount: number } {
@@ -85,11 +85,12 @@ async function main() {
 
     const measurements: ReplayPerfMeasurement[] = [];
     for (const scenario of scenarios) {
-        const logText = extractSchemaV2Segment(await readFile(scenario.fixturePath, 'utf8'));
+        const logText = await readFile(scenario.fixturePath, 'utf8');
         const parsed = parseLog(logText);
+        const effectiveSampleBatchCount = scenarioSampleBatchCount(sampleBatchCount, parsed.replayRuntime.mode);
 
         for (let index = 0; index < warmupIterations; index += 1) {
-            for (let batchIndex = 0; batchIndex < sampleBatchCount; batchIndex += 1) {
+            for (let batchIndex = 0; batchIndex < effectiveSampleBatchCount; batchIndex += 1) {
                 const warmupResults = runReplayEmulation(parsed, DEFAULT_INSULIN_CONFIG, scenario.overrideStartTime, scenario.overrideProfile);
                 buildReplayValidationReport(parsed, warmupResults);
             }
@@ -103,13 +104,13 @@ async function main() {
         for (let index = 0; index < measurementIterations; index += 1) {
             const replayStart = performance.now();
             let replayResults = latestResults;
-            for (let batchIndex = 0; batchIndex < sampleBatchCount; batchIndex += 1) {
+            for (let batchIndex = 0; batchIndex < effectiveSampleBatchCount; batchIndex += 1) {
                 replayResults = runReplayEmulation(parsed, DEFAULT_INSULIN_CONFIG, scenario.overrideStartTime, scenario.overrideProfile);
             }
             const replayDuration = performance.now() - replayStart;
 
             const validationStart = performance.now();
-            for (let batchIndex = 0; batchIndex < sampleBatchCount; batchIndex += 1) {
+            for (let batchIndex = 0; batchIndex < effectiveSampleBatchCount; batchIndex += 1) {
                 buildReplayValidationReport(parsed, replayResults);
             }
             const validationDuration = performance.now() - validationStart;
@@ -123,7 +124,7 @@ async function main() {
         measurements.push({
             name: scenario.name,
             frameCount: parsed.frames.length,
-            sampleBatchCount,
+            sampleBatchCount: effectiveSampleBatchCount,
             replayMs,
             validationMs,
             replayMedianMs: replayPerf.median(replayMs),

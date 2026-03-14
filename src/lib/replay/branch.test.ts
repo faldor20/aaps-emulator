@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import overlapAnalysisLog from '../fixtures/analysis-log.schema-v2.overlap.jsonl?raw';
-import sampleAnalysisLog from '../fixtures/analysis-log.sample.jsonl?raw';
-import multiStepDivergenceLog from '../fixtures/golden/multi-step-divergence.jsonl?raw';
+import seededLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
+import determineOnlyLog from '../fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
+import tempBasalLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
+import v3FoundationLog from '../fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import { parseLog } from '../readaapslog';
 import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport } from './validation';
-import type { ParsedAnalysisLog } from '../types';
+import type { ParsedAnalysisLog, ReplayRuntimeSeed } from '../types';
+import { advanceBranchStateToTime, createInitialBranchState, deriveBranchStepInput } from './branchRunner';
 
 function cloneParsedWithExtraFrame(logText: string, minutesLater: number) {
     const parsed = parseLog(logText);
@@ -47,12 +49,14 @@ function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: 
 
     return {
         ...parsed,
+        checkpointValidations: parsed.checkpointValidations,
         replayRuntime: {
             ...parsed.replayRuntime,
             contract: {
                 ...parsed.replayRuntime.contract,
-                events: [
+                loopEvents: [
                     {
+                        family: 'loop',
                         kind: 'temp_basal',
                         rate: 0.75,
                         duration: 30,
@@ -65,9 +69,11 @@ function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: 
                         provenance: {
                             source: 'treatment.temp_basal',
                             rawEvent: 'injected-test-event',
-                            schemaVersion: 2,
+                            schemaVersion: 3,
                             line: 1,
                             ingestOrder: 1,
+                            sourceName: 'treatment.temp_basal',
+                            sourceOrder: 1,
                         },
                         historyItem: {
                             eventType: 'Temp Basal',
@@ -76,7 +82,7 @@ function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: 
                             timestamp: new Date(timestamp).toISOString(),
                         },
                     },
-                    ...parsed.replayRuntime.contract.events,
+                    ...parsed.replayRuntime.contract.loopEvents,
                 ],
             },
         },
@@ -147,8 +153,50 @@ describe('runReplayEmulation', () => {
         insulinPeakTime: 55,
     };
 
+    function buildSeedForFoundation(): ReplayRuntimeSeed {
+        const timestamp = 1710000000000;
+        return {
+            history: [],
+            history24: [],
+            currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
+            basalprofile: [{ minutes: 0, rate: 0.9 }],
+            profile: {
+                basalprofile: [{ minutes: 0, rate: 0.9 }],
+                current_basal: 0.9,
+                target_bg: 100,
+                min_bg: 90,
+                max_bg: 110,
+                sens: 45,
+                carb_ratio: 9,
+                dia: 9,
+                profile: { target_bg: 100, sens: 45 },
+            },
+            glucose: {
+                atTime: timestamp,
+                glucoseStatus: {
+                    glucose: 155,
+                    noise: 0,
+                    delta: 4,
+                    short_avgdelta: 3.5,
+                    long_avgdelta: 2.5,
+                    date: timestamp,
+                },
+                history: [],
+            },
+            meals: {
+                carbs: 0,
+                mealCOB: 0,
+                lastBolusTime: 0,
+                lastCarbTime: 0,
+                entries: [],
+            },
+            tempTargets: { active: undefined, history: [] },
+            runningMode: { active: { mode: 'CLOSED_LOOP', startTime: timestamp } },
+        };
+    }
+
     it('replays the original branch and marks v1 logs approximate', () => {
-        const parsed = parseLog(sampleAnalysisLog);
+        const parsed = parseLog(determineOnlyLog);
         const results = runReplayEmulation(parsed, insulinConfig);
 
         expect(results).toHaveLength(1);
@@ -158,7 +206,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('does not execute runtime replay when the contract is unsupported', () => {
-        const parsed = parseLog(sampleAnalysisLog);
+        const parsed = parseLog(determineOnlyLog);
         const results = runReplayEmulation(parsed, insulinConfig);
 
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
@@ -166,7 +214,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('creates an emulated branch after override start', () => {
-        const parsed = parseLog(sampleAnalysisLog);
+        const parsed = parseLog(determineOnlyLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.steps[0].currentTime, { sens: 40 });
 
         expect(results[0].emulated).toBeUndefined();
@@ -175,7 +223,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('feeds replayed glucose status into later emulated frames', () => {
-        const parsed = cloneParsedWithExtraFrame(overlapAnalysisLog, 5);
+        const parsed = cloneParsedWithExtraFrame(tempBasalLog, 5);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 40 });
 
         expect(results).toHaveLength(2);
@@ -185,7 +233,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('marks replay exact when seeded history is imported', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.steps[0].currentTime, { sens: 40 });
 
         expect(results[0].fidelity.level).toBe('approximate');
@@ -193,7 +241,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('keeps replay fidelity approximate for two-sample glucose windows', () => {
-        const parsed = cloneParsedWithExtraFrame(overlapAnalysisLog, 5);
+        const parsed = cloneParsedWithExtraFrame(tempBasalLog, 5);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 40 });
 
         expect(results[1].emulated).toBeDefined();
@@ -204,7 +252,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('keeps original branch event-driven and emits validation deltas', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig);
 
         expect(results[0].og.insulin.activity).toBeGreaterThan(0);
@@ -213,7 +261,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('shares the same pre-override path for original and emulated branches', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime + 1, { sens: 40 });
 
         expect(results[0].emulated).toBeUndefined();
@@ -221,7 +269,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('keeps no-divergence replay aligned when override does not change sensitivity', () => {
-        const parsed = cloneParsedWithExtraFrame(overlapAnalysisLog, 5);
+        const parsed = cloneParsedWithExtraFrame(tempBasalLog, 5);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: parsed.frames[0].input.profile.sens });
 
         expect(results[1].emulated).toBeDefined();
@@ -230,7 +278,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('exposes original validation separately from emulated divergence analysis', () => {
-        const parsed = parseLog(multiStepDivergenceLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
         const report = buildReplayValidationReport(parsed, results);
 
@@ -241,7 +289,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('reports parity mode diagnostics and split-state independence for unchanged replay', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
         const first = results[0];
 
@@ -256,7 +304,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('reports counterfactual mode when post-split inputs diverge', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
 
         expect(results[0].diagnostics?.executionMode).toBe('counterfactual');
@@ -264,12 +312,12 @@ describe('runReplayEmulation', () => {
 
     it('treats split-frame same-timestamp logged dosing as post-split for original only', () => {
         const parsed = withInjectedTempBasalEventAtTime(
-            withFirstFrameTimestamp(multiStepDivergenceLog, Date.parse('2024-03-09T00:00:00.000Z')),
+            withFirstFrameTimestamp(seededLog, Date.parse('2024-03-09T00:00:00.000Z')),
             Date.parse('2024-03-09T00:00:00.000Z'),
         );
         const splitTime = parsed.frames[0].input.currentTime;
         const timeline = buildCanonicalReplayTimeline(parsed);
-        const splitEntries = getTimelineEntriesAtTime(splitTime, timeline.loopControlledEntries);
+        const splitEntries = getTimelineEntriesAtTime(splitTime, timeline);
         const results = runReplayEmulation(parsed, insulinConfig, splitTime, {});
 
         expect(splitEntries.length).toBeGreaterThan(0);
@@ -278,7 +326,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('does not ingest logged future loop-controlled dosing into emulated parity replay', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
 
         results.forEach((result) => {
@@ -288,7 +336,7 @@ describe('runReplayEmulation', () => {
     });
 
     it('does not ingest logged future loop-controlled dosing into emulated counterfactual replay', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
 
         results.forEach((result) => {
@@ -300,12 +348,82 @@ describe('runReplayEmulation', () => {
     });
 
     it('does not perform post-split original-to-emulated state copy-back', () => {
-        const parsed = parseLog(overlapAnalysisLog);
+        const parsed = parseLog(tempBasalLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
 
         results.forEach((result) => {
             expect(result.diagnostics?.splitCloneCount).toBe(1);
             expect(result.diagnostics?.postSplitOriginalToEmulatedSyncCount).toBe(0);
         });
+    });
+
+    it('applies shared non-loop v3 events identically to both branch inputs', () => {
+        const parsed = parseLog(v3FoundationLog);
+        const timeline = buildCanonicalReplayTimeline(parsed);
+        const original = createInitialBranchState(buildSeedForFoundation());
+        const emulated = createInitialBranchState(buildSeedForFoundation());
+        const advancedOriginal = advanceBranchStateToTime(
+            original,
+            timeline,
+            parsed.frames[0].timestamp,
+            parsed.frames[0].input.profile,
+            'original',
+            parsed.fidelitySummary,
+        );
+        const advancedEmulated = advanceBranchStateToTime(
+            emulated,
+            timeline,
+            parsed.frames[0].timestamp,
+            parsed.frames[0].input.profile,
+            'emulated',
+            parsed.fidelitySummary,
+        );
+
+        const originalStep = deriveBranchStepInput(parsed.frames[0], advancedOriginal, insulinConfig, 'original', undefined, advancedOriginal.glucoseState);
+        const emulatedStep = deriveBranchStepInput(parsed.frames[0], advancedEmulated, insulinConfig, 'emulated', undefined, advancedEmulated.glucoseState);
+
+        expect(originalStep.mealData.carbs).toBe(18);
+        expect(emulatedStep.mealData.carbs).toBe(18);
+        expect(originalStep.mealData.mealCOB).toBe(18);
+        expect(emulatedStep.mealData.mealCOB).toBe(18);
+        expect(originalStep.profile.target_bg).toBe(105);
+        expect(emulatedStep.profile.target_bg).toBe(105);
+        expect(originalStep.glucoseStatus.glucose).toBe(160);
+        expect(emulatedStep.glucoseStatus.glucose).toBe(160);
+        expect(advancedOriginal.fixedNonLoopEventApplicationCount).toBe(3);
+        expect(advancedEmulated.fixedNonLoopEventApplicationCount).toBe(3);
+        expect(advancedOriginal.glucoseEventApplicationCount).toBe(1);
+        expect(advancedEmulated.glucoseEventApplicationCount).toBe(1);
+    });
+
+    it('can build checkpoint-time runtime snapshots from shared replay state', async () => {
+        const { buildCheckpointRuntimeSnapshot } = await import('./branchRunner');
+        const parsed = parseLog(tempBasalLog);
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        const checkpointSeed = {
+            history: parsed.replayRuntime.contract.seed.history,
+            history24: parsed.replayRuntime.contract.seed.history24,
+            currentTemp: parsed.replayRuntime.contract.seed.currentTemp,
+            basalprofile: parsed.replayRuntime.contract.seed.basalprofile,
+            profile: parsed.replayRuntime.contract.seed.profile,
+            glucose: parsed.replayRuntime.contract.seed.glucose,
+            meals: parsed.replayRuntime.contract.seed.meals,
+            tempTargets: parsed.replayRuntime.contract.seed.tempTargets,
+            runningMode: parsed.replayRuntime.contract.seed.runningMode,
+            source: parsed.replayRuntime.contract.seed.source,
+        };
+        const snapshot = buildCheckpointRuntimeSnapshot(
+            checkpointSeed,
+            buildCanonicalReplayTimeline(parsed),
+            parsed.frames[0].timestamp,
+        );
+
+        expect(snapshot.activeTemp.rate).toBeDefined();
+        expect(snapshot.effectiveProfile.target_bg).toBeDefined();
+        expect(snapshot.activeRunningMode?.mode).toBeDefined();
+        expect(snapshot.mealState.entries).toBeDefined();
     });
 });

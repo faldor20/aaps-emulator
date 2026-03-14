@@ -14,19 +14,14 @@ export function classifyReplayFidelity(input: ReplayFidelityInput): ReplayFideli
     const codes: ReplayFidelityCode[] = [];
     const warningCount = input.diagnostics.filter((diagnostic) => diagnostic.severity === 'warning').length;
 
-    if (input.schemaVersion <= 1) {
-        reasons.push('analysis log v1 does not include replay seed history');
-        codes.push('missing_seed_history', 'missing_history24');
-    } else {
-        if (input.seedHistoryState !== 'complete') {
-            reasons.push('replay seed history is incomplete or missing');
-            codes.push('missing_seed_history');
-        }
+    if (input.seedHistoryState !== 'complete') {
+        reasons.push('replay seed history is incomplete or missing');
+        codes.push('missing_seed_history');
+    }
 
-        if (input.history24State !== 'complete') {
-            reasons.push('history24 coverage is incomplete or missing');
-            codes.push('missing_history24');
-        }
+    if (input.history24State !== 'complete') {
+        reasons.push('history24 coverage is incomplete or missing');
+        codes.push('missing_history24');
     }
 
     if (input.basalProfileState !== 'complete') {

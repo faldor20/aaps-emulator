@@ -1,6 +1,7 @@
 import type {
     ParsedAnalysisLog,
     ReplayCanonicalEvent,
+    ReplayRuntimeSupportedLoopEvent,
     ReplayRuntimeContractResult,
     ReplayRuntimeSeed,
     ReplayRuntimeUnsupportedReason,
@@ -52,7 +53,11 @@ function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[]): boolean 
 /** Narrows the parsed replay seed to the subset the runtime branch runner requires. */
 function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | undefined {
     const replaySeed = parsedLog.replaySeed;
-    if (!replaySeed?.currentTemp || !replaySeed.basalprofile?.length) {
+    const bootstrapSeed = parsedLog.bootstrapSeed;
+    if (!replaySeed?.currentTemp || !replaySeed.basalprofile?.length || !bootstrapSeed) {
+        return undefined;
+    }
+    if (bootstrapSeed.payload.insulin.activeExtendedBolus) {
         return undefined;
     }
 
@@ -61,8 +66,32 @@ function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | und
         history24: replaySeed.history24,
         currentTemp: replaySeed.currentTemp,
         basalprofile: replaySeed.basalprofile,
+        profile: bootstrapSeed.payload.profile,
+        glucose: {
+            ...bootstrapSeed.payload.glucose,
+            history: bootstrapSeed.payload.glucose.history ?? [],
+        },
+        meals: {
+            ...bootstrapSeed.payload.meals,
+            entries: bootstrapSeed.payload.meals.entries ?? [],
+        },
+        tempTargets: {
+            active: bootstrapSeed.payload.tempTargets.active,
+            history: bootstrapSeed.payload.tempTargets.history ?? [],
+        },
+        runningMode: bootstrapSeed.payload.runningMode,
         source: replaySeed.source,
     };
+}
+
+function hasCheckpointConflict(parsedLog: ParsedAnalysisLog): boolean {
+    return parsedLog.checkpointValidations.some((validation) => !validation.matched);
+}
+
+function isRuntimeSupportedLoopEvent(
+    event: ParsedAnalysisLog['loopEvents'][number],
+): event is ReplayRuntimeSupportedLoopEvent {
+    return event.kind === 'bolus' || event.kind === 'temp_basal';
 }
 
 /**
@@ -73,19 +102,14 @@ function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | und
 export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): ReplayRuntimeContractResult {
     const reasons: ReplayRuntimeUnsupportedReason[] = [];
     const replaySeed = parsedLog.replaySeed;
-    const schemaVersionsSeen = parsedLog.fidelitySummary.coverage?.schemaVersionsSeen ?? [parsedLog.schemaVersion];
-    const hasReplaySeedV2 = parsedLog.canonicalEvents.some(e => e.provenance.schemaVersion === 2 && e.provenance.rawEvent === 'replay.seed');
-
-    if (!hasReplaySeedV2) {
-        pushReason(reasons, 'unsupported_schema_version', 'Runtime replay requires at least one schema v2 replay.seed record.');
-    }
+    const unsupportedLoopEvents = parsedLog.loopEvents.filter((event) => !isRuntimeSupportedLoopEvent(event));
 
     if (parsedLog.frames.length === 0) {
         pushReason(reasons, 'missing_replay_frames', 'Runtime replay requires at least one determine-basal frame.');
     }
 
     if (!replaySeed) {
-        pushReason(reasons, 'missing_replay_seed', 'Runtime replay requires an imported v2 replay.seed record.');
+        pushReason(reasons, 'missing_replay_seed', 'Runtime replay requires an imported v3 replay.seed record.');
     }
 
     if (!replaySeed?.history.length) {
@@ -100,6 +124,36 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
     if (!replaySeed?.basalprofile?.length) {
         pushReason(reasons, 'missing_seed_basalprofile', 'Replay seed basal profile is required for runtime replay.');
     }
+    if (!parsedLog.bootstrapSeed?.payload.profile?.profile) {
+        pushReason(reasons, 'missing_seed_profile_snapshot', 'Replay seed effective profile snapshot is required for runtime replay.');
+    }
+    if (!parsedLog.bootstrapSeed?.payload.runningMode) {
+        pushReason(reasons, 'missing_seed_running_mode', 'Replay seed running mode is required for runtime replay.');
+    }
+    if (parsedLog.bootstrapSeed?.payload.insulin.activeExtendedBolus) {
+        pushReason(
+            reasons,
+            'unsupported_seed_active_extended_bolus',
+            'Replay bootstrap seed contains an active extended bolus, but runtime replay cannot represent bootstrap active-extended-bolus state exactly.',
+        );
+    }
+    if (unsupportedLoopEvents.length > 0) {
+        pushReason(reasons, 'unsupported_v3_event_family', 'Imported v3 loop event families exceed the current runtime implementation; exact replay does not yet support every loop stream.');
+    }
+    const requiredLoopKinds = new Set<Extract<typeof parsedLog.loopEvents[number]['kind'], 'bolus' | 'temp_basal'>>(['bolus', 'temp_basal']);
+    const runtimeLoopKinds = new Set(parsedLog.loopEvents.map((event) => event.kind));
+    for (const kind of requiredLoopKinds) {
+        if (!runtimeLoopKinds.has(kind)) {
+            pushReason(reasons, 'missing_required_v3_event_stream', `Runtime replay requires a v3 ${kind} event stream.`);
+        }
+    }
+
+    if (parsedLog.bootstrapSeed) {
+        const coverage = parsedLog.bootstrapSeed.coverage;
+        if (coverage.insulinHistory !== 'complete' || coverage.insulinHistory24h !== 'complete' || coverage.currentTemp !== 'complete' || coverage.basalProfile !== 'complete') {
+            pushReason(reasons, 'insufficient_v3_coverage', 'Replay seed coverage must be complete for insulin history, history24, current temp, and basal profile.');
+        }
+    }
 
     if (replaySeed && !replaySeed.diagnostics.currentTempHasSafeAnchor) {
         pushReason(reasons, 'seed_contract_invalid', 'Replay seed currentTemp does not have a safe anchor.');
@@ -107,6 +161,14 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
 
     if (hasSeedEventConflict(parsedLog.canonicalEvents)) {
         pushReason(reasons, 'seed_event_conflict', 'Replay seed conflicts with top-level canonical events.');
+    }
+
+    if (
+        parsedLog.supportedRanges.some((range) => range.reasons.some((reason) => reason.code === 'continuity_conflict'))
+        || parsedLog.diagnostics.some((diagnostic) => diagnostic.code === 'checkpoint_reason_requires_split')
+        || hasCheckpointConflict(parsedLog)
+    ) {
+        pushReason(reasons, 'continuity_conflict', 'Imported sources contain a continuity conflict that downgrades part of the range.');
     }
 
     const contractSeed = buildRuntimeSeed(parsedLog);
@@ -125,10 +187,16 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
         mode: 'exact_replay_supported',
         unsupportedReasons: [],
         contract: {
-            schemaVersion: 2,
+            schemaVersion: 3,
             frames: parsedLog.frames,
             seed: contractSeed,
-            events: parsedLog.canonicalEvents.filter((event) => event.bucket === 'top_level' && event.includedInMergedHistory),
+            loopEvents: parsedLog.loopEvents.filter(isRuntimeSupportedLoopEvent),
+            fixedEvents: parsedLog.fixedEvents,
+            glucoseEvents: parsedLog.glucoseEvents,
+            pumpEnactEvents: parsedLog.pumpEnactEvents,
+            checkpoints: parsedLog.checkpointSeeds,
+            checkpointValidations: parsedLog.checkpointValidations,
+            ranges: parsedLog.supportedRanges,
             diagnostics: parsedLog.diagnostics,
         },
     };

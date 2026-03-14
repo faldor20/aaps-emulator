@@ -1,18 +1,47 @@
-interface LogEntry {
+import { joinImportedAnalysisSources } from './analysisImport';
+import type { ImportedAnalysisSource } from './types';
+
+type LogEntry = {
     name: string;
     content: string;
     rawContent?: string;
+    sources?: ImportedAnalysisSource[];
 }
 
-interface LogMetadata {
+type LogMetadata = {
     name: string;
+}
+
+type LoadedLog = {
+    name: string;
+    content: string;
+    rawContent?: string;
+    sources: ImportedAnalysisSource[];
+}
+
+function normalizeLogEntry(log: LogEntry): LogEntry {
+    const sources = log.sources?.length
+        ? log.sources.toSorted((left, right) => left.order - right.order)
+        : log.rawContent !== undefined
+            ? [{ name: log.name, order: 0, content: log.rawContent }]
+            : undefined;
+
+    return {
+        ...log,
+        sources,
+        rawContent: log.rawContent ?? (sources ? joinImportedAnalysisSources(sources) : undefined),
+    };
+}
+
+export function normalizeSavedLogEntry(log: LogEntry): LogEntry {
+    return normalizeLogEntry(log);
 }
 
 class LogDatabase {
     private db: IDBDatabase | null = null;
     private dbName = 'logsDB';
     private storeName = 'logs';
-    private version = 2;
+    private version = 3;
     private maxLogs = 20;
 
     async initialize(): Promise<void> {
@@ -30,6 +59,8 @@ class LogDatabase {
                     this.db.createObjectStore(this.storeName, { keyPath: 'name' });
                 } else if (event.oldVersion < 2) {
                     // Version 2 adds rawContent field, no schema change needed for indexedDB but good to note
+                } else if (event.oldVersion < 3) {
+                    // Version 3 adds structured sources, no object store migration required
                 }
             };
 
@@ -66,7 +97,7 @@ class LogDatabase {
 
             request.onsuccess = () => {
                 if (request.result) {
-                    resolve(request.result);
+                    resolve(normalizeLogEntry(request.result as LogEntry));
                 } else {
                     reject(new Error('Log not found'));
                 }
@@ -78,6 +109,26 @@ class LogDatabase {
     async getLogContent(name: string): Promise<string> {
         const log = await this.getLog(name);
         return log.content;
+    }
+
+    async getLoadedLog(name: string): Promise<LoadedLog> {
+        const log = normalizeLogEntry(await this.getLog(name));
+
+        return {
+            name: log.name,
+            content: log.content,
+            rawContent: log.rawContent,
+            sources: log.sources ?? [],
+        };
+    }
+
+    async addParsedLog(name: string, content: string, sources: ImportedAnalysisSource[]): Promise<void> {
+        await this.addLog({
+            name,
+            content,
+            rawContent: joinImportedAnalysisSources(sources),
+            sources,
+        });
     }
 
     async addLog(log: LogEntry): Promise<void> {
@@ -94,7 +145,7 @@ class LogDatabase {
         return new Promise((resolve, reject) => {
             const transaction = this.db!.transaction([this.storeName], 'readwrite');
             const store = transaction.objectStore(this.storeName);
-            const request = store.put(log);
+            const request = store.put(normalizeLogEntry(log));
 
             transaction.oncomplete = () => resolve();
             transaction.onerror = () => reject({error:transaction.error,msg:"Error adding log"});
@@ -127,4 +178,4 @@ class LogDatabase {
 }
 
 export const logDB = new LogDatabase();
-export type { LogEntry, LogMetadata };
+export type { LoadedLog, LogEntry, LogMetadata };

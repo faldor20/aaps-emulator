@@ -46,6 +46,7 @@ export function seedBranchGlucoseState(glucoseStatus: GlucoseStatus, mode: Branc
         },
         mode,
         seeded: true,
+        lastSyncedSharedGlucoseTime: glucoseStatus.date,
         lastDerivation: {
             glucoseStatus,
             reasons: [],
@@ -156,6 +157,7 @@ export function integrateBgReplay(steps: readonly BgReplayStep[]): BranchGlucose
             mode: DEFAULT_REPLAY_MODE,
             seeded: false,
             approximationReasons: [],
+            lastSyncedSharedGlucoseTime: undefined,
         };
     }
 

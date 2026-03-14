@@ -2,6 +2,7 @@ import type {
     BolusData,
     DetermineBasalData,
     EmulationResult,
+    ImportedAnalysisSource,
     InsulinConfig,
     OverrideProfile,
     ParsedAnalysisLog,
@@ -21,6 +22,7 @@ export const steps = atom<DetermineBasalData[]>([]);
 export const bolusData = atom<BolusData[]>([]);
 export const parsedLog = atom<ParsedAnalysisLog | undefined>(undefined);
 export const originalLogContent = atom<string | undefined>(undefined);
+export const importedSources = atom<ImportedAnalysisSource[]>([]);
 export const is_mg_dl = atom(true);
 export const insulinConfig = atom<InsulinConfig>({
     dia:9,
@@ -66,6 +68,7 @@ export function initializeAapsState(log: ParsedAnalysisLog, insulinConf: Insulin
     importedLog.set(true);
     parsedLog.set(log);
     originalLogContent.set(rawContent);
+    importedSources.set(log.importedSources ?? []);
     steps.set(log.steps);
     bolusData.set(log.bolusData);
     overriddenStep.set(undefined);

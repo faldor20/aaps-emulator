@@ -10,8 +10,20 @@ import {
     resolveCurrentTempFromHistory,
 } from '../replayHistory';
 import { compareLoggedAndReplayed } from './branchComparison';
-import { getTimelineSliceBetween } from './timeline';
+import { advanceTimelineCursorPastTime, createReplayTimelineCursor, getTimelineEntriesAtTime, takeTimelineFamilySliceThroughTime, takeTimelineSliceBeforeTime } from './timeline';
 import { applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, updateOriginalGlucoseState } from './glucoseReplay';
+import {
+    applyFixedTimelineEntries,
+    applyGlucoseTimelineEntries,
+    cloneSharedState,
+    createInitialSharedState,
+    deriveMealDataFromSharedState,
+    deriveProfileFromSharedState,
+    resolveActiveEffectiveProfile,
+    resolveActiveRunningMode,
+    resolveActiveTempTarget,
+    syncBranchGlucoseStateFromShared,
+} from './sharedState';
 import { isMmolUnits } from '../units';
 import type {
     AutoISFProfile,
@@ -27,6 +39,7 @@ import type {
     OverrideProfileConfig,
     ReplayBranchMode,
     ReplayBranchState,
+    ReplayCheckpointRuntimeSnapshot,
     ReplayFidelity,
     ReplayFrame,
     ReplayHistoryItem,
@@ -34,6 +47,7 @@ import type {
     ReplayTreatmentStoreCounts,
     ReplayTreatmentSummary,
     ReplayTimelineEntry,
+    ReplayTimeline,
     ReplayRuntimeSeed,
 } from '../types';
 
@@ -41,7 +55,7 @@ type RunBranchFrameInput = {
     frame: ReplayFrame;
     frameIndex: number;
     state: ReplayBranchState;
-    timeline: ReplayTimelineEntry[];
+    timeline: ReplayTimeline;
     insulinConfig: InsulinConfig;
     fidelity: ReplayFidelity;
     mode: ReplayBranchMode;
@@ -123,7 +137,7 @@ function cloneHistoryItem(item: ReplayHistoryItem): ReplayHistoryItem {
         : { ...item };
 }
 
-function cloneTimelineEntry(entry: ReplayTimelineEntry): ReplayTimelineEntry {
+function cloneTimelineEntry(entry: ReplayTimeline['loopControlledEntries'][number]): ReplayTimeline['loopControlledEntries'][number] {
     return {
         ...entry,
         payload: {
@@ -158,6 +172,7 @@ function cloneGlucoseState(glucoseState: BranchGlucoseState): BranchGlucoseState
             }
             : undefined,
         approximationReasons: [...glucoseState.approximationReasons],
+        lastSyncedSharedGlucoseTime: glucoseState.lastSyncedSharedGlucoseTime,
     };
 }
 
@@ -187,6 +202,85 @@ function buildBranchFallbackCurrentTemp(state: ReplayBranchState, profile: AutoI
     }
 
     return buildNeutralCurrentTemp(profile, targetTime, state.seed.basalprofile);
+}
+
+function buildSeedBaseProfile(seed: ReplayRuntimeSeed): AutoISFProfile {
+    return {
+        ...(seed.profile.profile as Partial<AutoISFProfile>),
+        basalprofile: seed.profile.basalprofile,
+        current_basal: seed.profile.current_basal,
+        target_bg: seed.profile.target_bg,
+        min_bg: seed.profile.min_bg,
+        max_bg: seed.profile.max_bg,
+        sens: seed.profile.sens,
+        carb_ratio: seed.profile.carb_ratio,
+        dia: seed.profile.dia,
+        type: ((seed.profile.profile as Partial<AutoISFProfile>).type ?? 'current'),
+        max_iob: ((seed.profile.profile as Partial<AutoISFProfile>).max_iob ?? 0),
+        max_daily_basal: ((seed.profile.profile as Partial<AutoISFProfile>).max_daily_basal ?? seed.profile.current_basal),
+        max_basal: ((seed.profile.profile as Partial<AutoISFProfile>).max_basal ?? seed.profile.current_basal),
+        max_daily_safety_multiplier: ((seed.profile.profile as Partial<AutoISFProfile>).max_daily_safety_multiplier ?? 0),
+        current_basal_safety_multiplier: ((seed.profile.profile as Partial<AutoISFProfile>).current_basal_safety_multiplier ?? 0),
+        high_temptarget_raises_sensitivity: ((seed.profile.profile as Partial<AutoISFProfile>).high_temptarget_raises_sensitivity ?? false),
+        low_temptarget_lowers_sensitivity: ((seed.profile.profile as Partial<AutoISFProfile>).low_temptarget_lowers_sensitivity ?? false),
+        sensitivity_raises_target: ((seed.profile.profile as Partial<AutoISFProfile>).sensitivity_raises_target ?? false),
+        resistance_lowers_target: ((seed.profile.profile as Partial<AutoISFProfile>).resistance_lowers_target ?? false),
+        adv_target_adjustments: ((seed.profile.profile as Partial<AutoISFProfile>).adv_target_adjustments ?? false),
+        exercise_mode: ((seed.profile.profile as Partial<AutoISFProfile>).exercise_mode ?? false),
+        half_basal_exercise_target: ((seed.profile.profile as Partial<AutoISFProfile>).half_basal_exercise_target ?? seed.profile.target_bg),
+        maxCOB: ((seed.profile.profile as Partial<AutoISFProfile>).maxCOB ?? 0),
+        skip_neutral_temps: ((seed.profile.profile as Partial<AutoISFProfile>).skip_neutral_temps ?? false),
+        remainingCarbsCap: ((seed.profile.profile as Partial<AutoISFProfile>).remainingCarbsCap ?? 0),
+        enableUAM: ((seed.profile.profile as Partial<AutoISFProfile>).enableUAM ?? false),
+        A52_risk_enable: ((seed.profile.profile as Partial<AutoISFProfile>).A52_risk_enable ?? false),
+        SMBInterval: ((seed.profile.profile as Partial<AutoISFProfile>).SMBInterval ?? 0),
+        enableSMB_with_COB: ((seed.profile.profile as Partial<AutoISFProfile>).enableSMB_with_COB ?? false),
+        enableSMB_with_temptarget: ((seed.profile.profile as Partial<AutoISFProfile>).enableSMB_with_temptarget ?? false),
+        allowSMB_with_high_temptarget: ((seed.profile.profile as Partial<AutoISFProfile>).allowSMB_with_high_temptarget ?? false),
+        enableSMB_always: ((seed.profile.profile as Partial<AutoISFProfile>).enableSMB_always ?? false),
+        enableSMB_after_carbs: ((seed.profile.profile as Partial<AutoISFProfile>).enableSMB_after_carbs ?? false),
+        maxSMBBasalMinutes: ((seed.profile.profile as Partial<AutoISFProfile>).maxSMBBasalMinutes ?? 0),
+        maxUAMSMBBasalMinutes: ((seed.profile.profile as Partial<AutoISFProfile>).maxUAMSMBBasalMinutes ?? 0),
+        bolus_increment: ((seed.profile.profile as Partial<AutoISFProfile>).bolus_increment ?? 0.1),
+        carbsReqThreshold: ((seed.profile.profile as Partial<AutoISFProfile>).carbsReqThreshold ?? 0),
+        temptargetSet: ((seed.profile.profile as Partial<AutoISFProfile>).temptargetSet ?? false),
+        autosens_max: ((seed.profile.profile as Partial<AutoISFProfile>).autosens_max ?? 1),
+        autoISF_version: ((seed.profile.profile as Partial<AutoISFProfile>).autoISF_version ?? 'unknown'),
+        enable_autoISF: ((seed.profile.profile as Partial<AutoISFProfile>).enable_autoISF ?? false),
+        autoISF_max: ((seed.profile.profile as Partial<AutoISFProfile>).autoISF_max ?? 1),
+        autoISF_min: ((seed.profile.profile as Partial<AutoISFProfile>).autoISF_min ?? 1),
+        bgAccel_ISF_weight: ((seed.profile.profile as Partial<AutoISFProfile>).bgAccel_ISF_weight ?? 0),
+        bgBrake_ISF_weight: ((seed.profile.profile as Partial<AutoISFProfile>).bgBrake_ISF_weight ?? 0),
+        pp_ISF_weight: ((seed.profile.profile as Partial<AutoISFProfile>).pp_ISF_weight ?? 0),
+        lower_ISFrange_weight: ((seed.profile.profile as Partial<AutoISFProfile>).lower_ISFrange_weight ?? 0),
+        higher_ISFrange_weight: ((seed.profile.profile as Partial<AutoISFProfile>).higher_ISFrange_weight ?? 0),
+        dura_ISF_weight: ((seed.profile.profile as Partial<AutoISFProfile>).dura_ISF_weight ?? 0),
+        smb_delivery_ratio: ((seed.profile.profile as Partial<AutoISFProfile>).smb_delivery_ratio ?? 0),
+        smb_delivery_ratio_min: ((seed.profile.profile as Partial<AutoISFProfile>).smb_delivery_ratio_min ?? 0),
+        smb_delivery_ratio_max: ((seed.profile.profile as Partial<AutoISFProfile>).smb_delivery_ratio_max ?? 0),
+        smb_delivery_ratio_bg_range: ((seed.profile.profile as Partial<AutoISFProfile>).smb_delivery_ratio_bg_range ?? 0),
+        smb_max_range_extension: ((seed.profile.profile as Partial<AutoISFProfile>).smb_max_range_extension ?? 0),
+        enableSMB_EvenOn_OddOff_always: ((seed.profile.profile as Partial<AutoISFProfile>).enableSMB_EvenOn_OddOff_always ?? false),
+        iob_threshold_percent: ((seed.profile.profile as Partial<AutoISFProfile>).iob_threshold_percent ?? 0),
+        profile_percentage: ((seed.profile.profile as Partial<AutoISFProfile>).profile_percentage ?? 100),
+        out_units: ((seed.profile.profile as Partial<AutoISFProfile>).out_units ?? 'mg/dL'),
+        recentSteps5Minutes: ((seed.profile.profile as Partial<AutoISFProfile>).recentSteps5Minutes ?? 0),
+        recentSteps10Minutes: ((seed.profile.profile as Partial<AutoISFProfile>).recentSteps10Minutes ?? 0),
+        recentSteps15Minutes: ((seed.profile.profile as Partial<AutoISFProfile>).recentSteps15Minutes ?? 0),
+        recentSteps30Minutes: ((seed.profile.profile as Partial<AutoISFProfile>).recentSteps30Minutes ?? 0),
+        recentSteps60Minutes: ((seed.profile.profile as Partial<AutoISFProfile>).recentSteps60Minutes ?? 0),
+        activity_detection: ((seed.profile.profile as Partial<AutoISFProfile>).activity_detection ?? false),
+        phone_moved: ((seed.profile.profile as Partial<AutoISFProfile>).phone_moved ?? false),
+        activity_scale_factor: ((seed.profile.profile as Partial<AutoISFProfile>).activity_scale_factor ?? 1),
+        inactivity_scale_factor: ((seed.profile.profile as Partial<AutoISFProfile>).inactivity_scale_factor ?? 1),
+        ignore_inactivity_overnight: ((seed.profile.profile as Partial<AutoISFProfile>).ignore_inactivity_overnight ?? false),
+        inactivity_idle_start: ((seed.profile.profile as Partial<AutoISFProfile>).inactivity_idle_start ?? 0),
+        inactivity_idle_end: ((seed.profile.profile as Partial<AutoISFProfile>).inactivity_idle_end ?? 0),
+        time_since_start: ((seed.profile.profile as Partial<AutoISFProfile>).time_since_start ?? 0),
+        insulinModel: seed.profile.insulinModel ?? ((seed.profile.profile as Partial<AutoISFProfile>).insulinModel),
+        insulinPeakTime: seed.profile.insulinPeakTime ?? ((seed.profile.profile as Partial<AutoISFProfile>).insulinPeakTime),
+        useCustomPeakTime: seed.profile.useCustomPeakTime ?? ((seed.profile.profile as Partial<AutoISFProfile>).useCustomPeakTime),
+    };
 }
 
 /**
@@ -261,7 +355,9 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
 export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchState {
     return {
         lastProcessedTime: undefined,
+        timelineCursor: createReplayTimelineCursor(),
         activeTemp: seed.currentTemp,
+        sharedState: createInitialSharedState(seed),
         treatmentStore: [...seed.history],
         appliedTreatments: [],
         loggedLoopDosingApplicationCount: 0,
@@ -270,11 +366,13 @@ export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchS
         hasEmulatedDosingHistory: false,
         firstPostSplitEmittedTreatment: undefined,
         fixedNonLoopEventApplicationCount: 0,
+        glucoseEventApplicationCount: 0,
         glucoseState: {
             samples: [],
             mode: branchGlucoseReplayMode,
             seeded: false,
             approximationReasons: [],
+            lastSyncedSharedGlucoseTime: undefined,
         },
     };
 }
@@ -299,6 +397,7 @@ export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplaySt
         latestAppliedTreatment: latestAppliedTreatment ? toTreatmentSummary(latestAppliedTreatment) : undefined,
         validationCount: state.validation.length,
         glucoseSampleCount: state.glucoseState.samples.length,
+        glucoseEventApplicationCount: state.glucoseEventApplicationCount,
         activeTempRate: state.activeTemp?.rate,
         activeTempDuration: state.activeTemp?.duration,
         firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment,
@@ -313,7 +412,9 @@ export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplaySt
 export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
     return {
         ...state,
+        timelineCursor: { ...state.timelineCursor },
         activeTemp: state.activeTemp ? { ...state.activeTemp } : undefined,
+        sharedState: cloneSharedState(state.sharedState),
         treatmentStore: state.treatmentStore.map(cloneHistoryItem),
         appliedTreatments: state.appliedTreatments.map(cloneTimelineEntry),
         validation: state.validation.map(cloneValidation),
@@ -321,6 +422,26 @@ export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
         firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment
             ? { ...state.firstPostSplitEmittedTreatment }
             : undefined,
+        glucoseEventApplicationCount: state.glucoseEventApplicationCount,
+    };
+}
+
+export function buildCheckpointRuntimeSnapshot(seed: ReplayRuntimeSeed, timeline: ReplayTimeline, timestamp: number): ReplayCheckpointRuntimeSnapshot {
+    const baseProfile = buildSeedBaseProfile(seed);
+    let state = createInitialBranchState(seed);
+    state = advanceBranchStateToTime(state, timeline, timestamp, baseProfile, 'original', { level: 'exact', reasons: [] });
+    state = applyTimelineEntriesToState(state, getTimelineEntriesAtTime(timestamp, timeline), baseProfile, timeline);
+
+    const activeEffectiveProfile = resolveActiveEffectiveProfile(state.sharedState, timestamp);
+
+    return {
+        timestamp,
+        activeTemp: resolveStateActiveTemp(state, deriveProfileFromSharedState(baseProfile, state.sharedState, timestamp), timestamp, state.treatmentStore),
+        activeTempTarget: resolveActiveTempTarget(state.sharedState, timestamp),
+        activeRunningMode: resolveActiveRunningMode(state.sharedState, timestamp),
+        effectiveProfile: activeEffectiveProfile?.profileSnapshot ?? seed.profile,
+        activeProfileSwitch: state.sharedState.activeProfileSwitch,
+        mealState: state.sharedState.mealState,
     };
 }
 
@@ -329,21 +450,37 @@ export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
  * Entries at the exact frame timestamp are intentionally excluded and handled by the
  * caller after the frame so split-boundary semantics stay deterministic.
  */
-export function advanceBranchStateToTime(state: ReplayBranchState, timeline: ReplayTimelineEntry[], frameTime: number, profile: AutoISFProfile, _mode: ReplayBranchMode, _fidelity: ReplayFidelity): ReplayBranchState {
+export function advanceBranchStateToTime(state: ReplayBranchState, timeline: ReplayTimeline, frameTime: number, profile: AutoISFProfile, _mode: ReplayBranchMode, _fidelity: ReplayFidelity): ReplayBranchState {
     const nextState: ReplayBranchState = {
         ...state,
+        timelineCursor: { ...state.timelineCursor },
+        sharedState: cloneSharedState(state.sharedState),
         treatmentStore: [...state.treatmentStore],
         appliedTreatments: [...state.appliedTreatments],
         validation: [...state.validation],
     };
 
-    const slice = getTimelineSliceBetween(state.lastProcessedTime, frameTime, timeline);
+    const { entries: fixedEntries, cursor: fixedCursor } = takeTimelineFamilySliceThroughTime(nextState.timelineCursor, frameTime, timeline, 'fixed');
+    nextState.sharedState = applyFixedTimelineEntries(nextState.sharedState, fixedEntries);
+    nextState.fixedNonLoopEventApplicationCount += fixedEntries.length;
+    nextState.timelineCursor = fixedCursor;
+
+    const { entries: glucoseEntries, cursor: glucoseCursor } = takeTimelineFamilySliceThroughTime(nextState.timelineCursor, frameTime, timeline, 'glucose');
+    nextState.sharedState = applyGlucoseTimelineEntries(nextState.sharedState, glucoseEntries);
+    nextState.glucoseEventApplicationCount += glucoseEntries.length;
+    nextState.timelineCursor = glucoseCursor;
+
+    const { cursor: pumpCursor } = takeTimelineFamilySliceThroughTime(nextState.timelineCursor, frameTime, timeline, 'pump_enact');
+    nextState.timelineCursor = pumpCursor;
+
+    const { entries: slice, cursor } = takeTimelineSliceBeforeTime(nextState.timelineCursor, frameTime, timeline.loopControlledEntries);
     for (const entry of slice) {
         nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
         nextState.appliedTreatments.push(entry);
         nextState.loggedLoopDosingApplicationCount += 1;
     }
 
+    nextState.timelineCursor = cursor;
     nextState.lastProcessedTime = frameTime;
     nextState.activeTemp = resolveStateActiveTemp(nextState, profile, frameTime, nextState.treatmentStore);
     return nextState;
@@ -354,13 +491,14 @@ export function advanceBranchStateToTime(state: ReplayBranchState, timeline: Rep
  * This two-phase application is unusual, but it prevents same-timestamp dosing from
  * being pre-applied before the determine-basal call that is supposed to create it.
  */
-export function applyTimelineEntriesToState(state: ReplayBranchState, entries: ReplayTimelineEntry[], profile: AutoISFProfile): ReplayBranchState {
+export function applyTimelineEntriesToState(state: ReplayBranchState, entries: ReplayTimelineEntry[], profile: AutoISFProfile, timeline?: ReplayTimeline): ReplayBranchState {
     if (entries.length === 0) {
         return state;
     }
 
     let nextState: ReplayBranchState = {
         ...state,
+        timelineCursor: { ...state.timelineCursor },
         treatmentStore: [...state.treatmentStore],
         appliedTreatments: [...state.appliedTreatments],
     };
@@ -369,6 +507,18 @@ export function applyTimelineEntriesToState(state: ReplayBranchState, entries: R
         nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
         nextState.appliedTreatments.push(entry);
         nextState.loggedLoopDosingApplicationCount += 1;
+    }
+
+    const maxAppliedTime = entries.reduce<number | undefined>((latest, entry) => (
+        latest === undefined || entry.time > latest ? entry.time : latest
+    ), undefined);
+
+    if (maxAppliedTime === undefined) {
+        nextState.timelineCursor = state.timelineCursor;
+    } else if (timeline) {
+        nextState.timelineCursor = advanceTimelineCursorPastTime(state.timelineCursor, maxAppliedTime, timeline);
+    } else {
+        nextState.timelineCursor.nextLoopControlledEntryIndex = state.timelineCursor.nextLoopControlledEntryIndex + entries.length;
     }
 
     nextState.activeTemp = nextState.lastProcessedTime === undefined
@@ -384,13 +534,19 @@ export function applyTimelineEntriesToState(state: ReplayBranchState, entries: R
  * naturally if history handling is wrong.
  */
 export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchState, insulinConfig: InsulinConfig, mode: ReplayBranchMode, overrideProfile?: OverrideProfile, glucoseState?: BranchGlucoseState): DetermineBasalData {
-    const profile = buildOverrideProfile(frame.input.profile, mode === 'emulated' ? overrideProfile : undefined);
+    const overrideAdjustedProfile = buildOverrideProfile(frame.input.profile, mode === 'emulated' ? overrideProfile : undefined);
+    const profile = deriveProfileFromSharedState(overrideAdjustedProfile, state.sharedState, frame.input.currentTime);
+    const activeRunningMode = resolveActiveRunningMode(state.sharedState, frame.input.currentTime);
     const insulinHistory = mergeReplayHistorySorted(state.seed.history24, state.treatmentStore);
     const fallbackCurrentTemp = buildBranchFallbackCurrentTemp(state, profile, frame.input.currentTime);
     const currentTemp = resolveCurrentTempFromHistory(state.treatmentStore, fallbackCurrentTemp, frame.input.currentTime);
     const insulinAwareStep = applyInsulinConfig({
         ...frame.input,
         profile,
+        mealData: deriveMealDataFromSharedState(frame.input.mealData, state.sharedState),
+        microBolusAllowed: frame.input.microBolusAllowed
+            && activeRunningMode?.mode !== 'DISCONNECTED_PUMP'
+            && !activeRunningMode?.mode?.startsWith('SUSPENDED_'),
         currentTemp,
     }, insulinConfig);
     const iobData = generateIobFromHistory(
@@ -449,7 +605,21 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     const frameProfile = buildOverrideProfile(input.frame.input.profile, input.mode === 'emulated' ? input.overrideProfile : undefined);
     let state = advanceBranchStateToTime(input.state, input.timeline, input.frame.timestamp, frameProfile, input.mode, input.fidelity);
     let glucoseState = input.glucoseStateOverride ?? state.glucoseState;
-    const shouldRefreshFromCurrentFrame = input.glucoseStateOverride === undefined && glucoseState.seeded;
+    const profileFromShared = deriveProfileFromSharedState(frameProfile, state.sharedState, input.frame.input.currentTime);
+
+    if (state.glucoseEventApplicationCount > 0) {
+        glucoseState = syncBranchGlucoseStateFromShared(
+            glucoseState,
+            state.sharedState,
+            input.frame.input.glucoseStatus,
+            profileFromShared.target_bg,
+            input.frame.input.currentTime,
+        );
+    }
+
+    const shouldRefreshFromCurrentFrame = input.glucoseStateOverride === undefined
+        && glucoseState.seeded
+        && state.glucoseEventApplicationCount === 0;
 
     if (shouldRefreshFromCurrentFrame) {
         glucoseState = updateOriginalGlucoseState(glucoseState, input.frame.input.glucoseStatus, input.frame.input.profile.target_bg);

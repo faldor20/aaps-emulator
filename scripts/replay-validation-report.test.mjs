@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
 const reportScriptPath = join(repoRoot, 'scripts', 'replay-validation-report.mjs');
-const fixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'golden', 'multi-step-divergence.jsonl');
-const partialFixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'golden', 'partial-approximate.jsonl');
+const fixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.temp-basal.jsonl');
+const partialFixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.partial-seed.jsonl');
 
 describe('replay-validation-report CLI', () => {
     it('reports emulated divergence when an override scenario is supplied', () => {

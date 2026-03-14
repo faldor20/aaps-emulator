@@ -194,7 +194,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         const policy = resolveExecutionPolicy(executionMode, overrideEnabled);
         // Entries exactly on the frame boundary are applied after the frame so the split
         // decision is not contaminated by same-timestamp logged dosing.
-        const splitFrameEntries = getTimelineEntriesAtTime(frame.timestamp, timeline.loopControlledEntries);
+        const splitFrameEntries = getTimelineEntriesAtTime(frame.timestamp, timeline);
         const emulatedStateBeforeFrame = emulatedState;
 
         const originalBeforeCount = originalState.loggedLoopDosingApplicationCount;
@@ -202,7 +202,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             frame,
             frameIndex,
             state: originalState,
-            timeline: timeline.loopControlledEntries,
+            timeline,
             insulinConfig: insulinConf,
             fidelity,
             mode: 'original',
@@ -212,7 +212,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalBeforeCount;
         }
         const originalAfterCount = originalState.loggedLoopDosingApplicationCount;
-        originalState = applyTimelineEntriesToState(originalState, splitFrameEntries, frame.input.profile);
+        originalState = applyTimelineEntriesToState(originalState, splitFrameEntries, frame.input.profile, timeline);
         if (splitActivated) {
             originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalAfterCount;
         }
@@ -224,7 +224,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 ? deriveReplayGlucoseStatus(
                     projectBgReplay(emulatedState.glucoseState, {
                         time: frame.input.currentTime,
-                        originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
+                        originalBg: originalFrame.state.sharedState.glucoseSamples.at(-1)?.bg ?? originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
                     }),
                     frame.input.glucoseStatus,
                     (overrideProfile?.target_bg ?? frame.input.profile.target_bg),
@@ -237,7 +237,9 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 state: emulatedState,
                 // The emulated branch should not ingest logged future loop dosing unless a
                 // specific policy explicitly allows it.
-                timeline: policy.allowLoggedLoopDosingIngestion ? timeline.loopControlledEntries : [],
+                timeline: policy.allowLoggedLoopDosingIngestion
+                    ? timeline
+                    : { ...timeline, loopControlledEntries: [], loopControlledRangesByTime: new Map() },
                 insulinConfig: insulinConf,
                 fidelity,
                 mode: 'emulated',
@@ -252,7 +254,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                     ...emulatedState,
                     glucoseState: advanceBgReplay(emulatedFrame.glucoseState, {
                         time: frame.input.currentTime,
-                        originalBg: originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
+                        originalBg: originalFrame.state.sharedState.glucoseSamples.at(-1)?.bg ?? originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
                         originalActivity: originalFrame.branch.insulin.activity,
                         emulatedActivity: emulatedFrame.branch.insulin.activity,
                         originalSensitivity: originalFrame.branch.variable_sens,

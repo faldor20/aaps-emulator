@@ -38,7 +38,7 @@ The current emulator code already accepts a subset of this spec.
 - current fidelity classification: `src/lib/replay/fidelity.ts:7`
 - current temp anchoring behavior: `src/lib/replayHistory.ts:117`
 - current temp anchor validation: `src/lib/readaapslog.ts:557`
-- example seeded fixture: `src/lib/fixtures/analysis-log.schema-v2.seeded.jsonl:1`
+- example seeded fixture: `src/lib/fixtures/analysis-log.schema-v3.seeded.jsonl:1`
 
 Today the importer directly understands:
 
@@ -64,15 +64,15 @@ The runtime replay path is now frozen around one builder: `src/lib/replay/runtim
   - `missing_seed_basalprofile`
   - `seed_event_conflict`
   - `seed_contract_invalid`
-- Runtime replay uses only imported canonical events plus imported v2 replay seed state.
+- Runtime replay uses only imported canonical events plus imported v3 replay seed state.
 - Logged determine-basal outputs are validation-only and never generate runtime insulin events.
 
 ## Schema Sufficiency Decision
 
-For the frozen runtime contract implemented in this repo, the decision is `current_v2_seed_sufficient`.
+For the frozen runtime contract implemented in this repo, the decision is `current_v3_seed_event_contract_sufficient`.
 
-- If a v2 log contains the required imported seed fields, runtime replay may execute.
-- If any required seed field is absent or invalid, runtime replay must not execute.
+- If a v3 log contains the required imported seed fields and only the currently supported runtime event families, runtime replay may execute.
+- If any required seed field is absent, invalid, or unsupported v3 event families are present, runtime replay must not execute.
 - The correct behavior for insufficient logs is explicit `validation_only_unsupported`, not degraded replay.
 
 This document intentionally specifies more than that, because the replay roadmap already expects more replayable state.
@@ -107,7 +107,7 @@ This is the single most important consistency rule in the spec.
 
 ```ts
 type ReplaySeedRecord = {
-  schemaVersion: 2;
+  schemaVersion: 3;
   event: "replay.seed";
   timestamp: number; // T0, epoch ms
   replaySeed: ReplaySeedPayload;
@@ -129,12 +129,6 @@ type ReplaySeedPayload = {
   sensitivity?: ReplaySensitivitySeed;
   activity?: ReplayActivitySeed;
   metadata?: ReplayMetadataSeed;
-
-  // Backward-compatible aliases for the current importer.
-  history?: ReplayHistoryItem[];
-  history24?: ReplayHistoryItem[];
-  currentTemp?: ReplayCurrentTemp;
-  basalprofile?: ReplayBasalRate[];
 };
 
 type ReplayCoverage = {

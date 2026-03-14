@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import seededLog from '../fixtures/analysis-log.schema-v2.seeded.jsonl?raw';
-import sampleAnalysisLog from '../fixtures/analysis-log.sample.jsonl?raw';
+import seededLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
+import determineOnlyLog from '../fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
+import v3FoundationLog from '../fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import { parseLog } from '../readaapslog';
-import type { ReplayFrame, ReplayRuntimeSeed, ReplayTimelineEntry } from '../types';
+import type { ReplayFrame, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
 import { buildCanonicalReplayTimeline } from './timeline';
 import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
 
@@ -20,6 +21,19 @@ const insulinConfig = {
 };
 
 describe('branch runner', () => {
+    function emptyTimeline(): ReplayTimeline {
+        return {
+            loopControlledEntries: [],
+            loopControlledRangesByTime: new Map(),
+            fixedNonLoopEntries: [],
+            fixedNonLoopRangesByTime: new Map(),
+            glucoseEntries: [],
+            glucoseRangesByTime: new Map(),
+            pumpEnactEntries: [],
+            pumpEnactRangesByTime: new Map(),
+        };
+    }
+
     function buildSeed(overrides: Partial<ReplayRuntimeSeed> = {}): ReplayRuntimeSeed {
         return {
             history: [],
@@ -30,6 +44,50 @@ describe('branch runner', () => {
                 { minutes: 360, rate: 1.2 },
                 { minutes: 480, rate: 0.7 },
             ],
+            profile: {
+                basalprofile: [
+                    { minutes: 0, rate: 0.9 },
+                    { minutes: 360, rate: 1.2 },
+                    { minutes: 480, rate: 0.7 },
+                ],
+                current_basal: 0.95,
+                target_bg: 100,
+                min_bg: 90,
+                max_bg: 110,
+                sens: 45,
+                carb_ratio: 9,
+                dia: 9,
+                profile: { target_bg: 100, sens: 45 },
+            },
+            glucose: {
+                atTime: localTimestamp(6, 0),
+                glucoseStatus: {
+                    glucose: 120,
+                    noise: 0,
+                    delta: 0,
+                    short_avgdelta: 0,
+                    long_avgdelta: 0,
+                    date: localTimestamp(6, 0),
+                },
+                history: [],
+            },
+            meals: {
+                carbs: 0,
+                mealCOB: 0,
+                lastBolusTime: 0,
+                lastCarbTime: 0,
+                entries: [],
+            },
+            tempTargets: {
+                active: undefined,
+                history: [],
+            },
+            runningMode: {
+                active: {
+                    mode: 'CLOSED_LOOP',
+                    startTime: localTimestamp(6, 0),
+                },
+            },
             ...overrides,
         };
     }
@@ -121,7 +179,7 @@ describe('branch runner', () => {
             frame,
             frameIndex: 0,
             state: primedState,
-            timeline: timeline.loopControlledEntries,
+            timeline,
             insulinConfig,
             fidelity: parsed.fidelitySummary,
             mode: 'original',
@@ -194,7 +252,7 @@ describe('branch runner', () => {
 
         const advanced = advanceBranchStateToTime(
             state,
-            [],
+            emptyTimeline(),
             currentTime,
             frame.input.profile,
             'original',
@@ -203,6 +261,33 @@ describe('branch runner', () => {
 
         expect(advanced.activeTemp?.duration).toBe(0);
         expect(advanced.activeTemp?.rate).toBe(0.7);
+        expect(advanced.timelineCursor.nextLoopControlledEntryIndex).toBe(0);
+        expect(advanced.timelineCursor.nextFixedNonLoopEntryIndex).toBe(0);
+        expect(advanced.timelineCursor.nextGlucoseEntryIndex).toBe(0);
+        expect(advanced.timelineCursor.nextPumpEnactEntryIndex).toBe(0);
+    });
+
+    it('advances the timeline cursor for pre-frame entries but leaves same-timestamp entries untouched', () => {
+        const currentTime = localTimestamp(8, 0);
+        const frame = buildFrame(currentTime, 0.95);
+        const state = createInitialBranchState(buildSeed());
+        const timeline = [
+            buildBolusTimelineEntry(localTimestamp(7, 55)),
+            buildBolusTimelineEntry(currentTime),
+        ];
+
+        const advanced = advanceBranchStateToTime(
+            state,
+            { ...emptyTimeline(), loopControlledEntries: timeline },
+            currentTime,
+            frame.input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+
+        expect(advanced.appliedTreatments).toEqual([timeline[0]]);
+        expect(advanced.timelineCursor.nextLoopControlledEntryIndex).toBe(1);
+        expect(advanced.timelineCursor.nextFixedNonLoopEntryIndex).toBe(0);
     });
 
     it('recomputes applyTimelineEntriesToState neutral temps from the scheduled profile basal', () => {
@@ -224,6 +309,21 @@ describe('branch runner', () => {
             rate: 1.2,
             minutesrunning: 0,
         });
+    });
+
+    it('advances the cursor past same-timestamp entries when a full timeline is provided', () => {
+        const parsed = parseLog(seededLog);
+        const timeline = buildCanonicalReplayTimeline(parsed);
+        const frame = parsed.frames[0];
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        const state = createInitialBranchState(parsed.replayRuntime.contract.seed);
+        const sameTimestampEntries = timeline.loopControlledEntries.filter((entry) => entry.time === frame.timestamp);
+        const nextState = applyTimelineEntriesToState(state, sameTimestampEntries, frame.input.profile, timeline);
+
+        expect(nextState.timelineCursor.nextLoopControlledEntryIndex).toBe(sameTimestampEntries.length);
     });
 
     it('recomputes appendResultEvents neutral temps from the scheduled profile basal', () => {
@@ -248,7 +348,7 @@ describe('branch runner', () => {
     });
 
     it('does not apply runtime treatments when replay is unsupported', () => {
-        const parsed = parseLog(sampleAnalysisLog);
+        const parsed = parseLog(determineOnlyLog);
         const timeline = buildCanonicalReplayTimeline(parsed);
 
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
@@ -269,6 +369,72 @@ describe('branch runner', () => {
         expect(footprint.glucoseSampleCount).toBe(0);
         expect(footprint.treatmentStoreCounts.bolus + footprint.treatmentStoreCounts.tempBasal).toBe(footprint.treatmentStoreCount);
         expect(footprint.fixedNonLoopEventApplicationCount).toBe(0);
+        expect(footprint.glucoseEventApplicationCount).toBe(0);
+    });
+
+    it('applies shared fixed and glucose events before deriving later frame inputs', () => {
+        const parsed = parseLog(v3FoundationLog);
+        const timeline = buildCanonicalReplayTimeline(parsed);
+        const seed = buildSeed();
+        const state = createInitialBranchState(seed);
+        const advanced = advanceBranchStateToTime(
+            state,
+            timeline,
+            parsed.frames[0].timestamp,
+            parsed.frames[0].input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+        const step = deriveBranchStepInput(parsed.frames[0], advanced, insulinConfig, 'original', undefined, advanced.glucoseState);
+
+        expect(advanced.fixedNonLoopEventApplicationCount).toBe(3);
+        expect(advanced.glucoseEventApplicationCount).toBe(1);
+        expect(step.mealData.carbs).toBe(18);
+        expect(step.mealData.mealCOB).toBe(18);
+        expect(step.mealData.lastCarbTime).toBe(1710000120000);
+        expect(step.profile.target_bg).toBe(105);
+        expect(step.profile.min_bg).toBe(100);
+        expect(step.profile.max_bg).toBe(110);
+        expect(step.glucoseStatus.glucose).toBe(160);
+        expect(step.glucoseStatus.date).toBe(1710000480000);
+    });
+
+    it('increments shared glucose sync instead of rebuilding all prior samples each frame', () => {
+        const parsed = parseLog(v3FoundationLog);
+        const timeline = buildCanonicalReplayTimeline(parsed);
+        const frame = parsed.frames[0];
+        const state = createInitialBranchState(buildSeed());
+
+        const advanced = advanceBranchStateToTime(
+            state,
+            timeline,
+            frame.timestamp,
+            frame.input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+        const next = deriveBranchStepInput(frame, advanced, insulinConfig, 'original', undefined, advanced.glucoseState);
+
+        expect(next.glucoseStatus.date).toBe(1710000480000);
+        expect(advanced.glucoseState.lastSyncedSharedGlucoseTime).toBeUndefined();
+
+        const synced = {
+            ...advanced,
+            glucoseState: {
+                ...advanced.glucoseState,
+                lastSyncedSharedGlucoseTime: 1710000480000,
+            },
+        };
+        const advancedAgain = advanceBranchStateToTime(
+            synced,
+            timeline,
+            frame.timestamp,
+            frame.input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+
+        expect(advancedAgain.glucoseEventApplicationCount).toBe(advanced.glucoseEventApplicationCount);
     });
 
     it('deep-clones branch state at split boundaries', () => {

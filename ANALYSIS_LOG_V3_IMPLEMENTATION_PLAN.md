@@ -2,34 +2,43 @@
 
 Status: proposed emulator-side execution plan
 
+**v1 and v2 are fully replaced by v3. There is no backwards compatibility. All v1 and v2 code, parsers, runtime paths, and types will be deleted as part of this migration. Do not preserve any v1/v2 path.**
+
 This plan describes how to implement `analysis.log` v3 support in this repo while AndroidAPS adds the writer side in parallel.
 
 The target end state is:
 
-- v3 logs can be imported directly
-- multiple physical log files can be concatenated
-- the earliest seed is used as the bootstrap seed for a continuous stitched stream
-- later seeds are treated as checkpoint/continuity diagnostics unless continuity fails
+- v3 logs import directly with source-aware provenance
+- multiple physical log files can be concatenated safely
+- the earliest seed is used as the bootstrap seed for a continuous stitched stream when continuity holds
+- later seeds are treated as checkpoint/continuity diagnostics by default
+- continuity failures are represented explicitly as logical range boundaries or downgraded ranges
 - replay consumes explicit post-seed domain events instead of inferring history from `aps.determine_basal.result`
-- unchanged replay stays exact when the v3 log is complete
+- unchanged replay stays exact when the v3 log is complete and coverage is sufficient
 
 ## Scope
 
 This plan covers emulator-side work only.
 
-It assumes AndroidAPS will implement the v3 writer defined in `ANALYSIS_LOG_V3_SPEC.md` in parallel.
+It assumes AndroidAPS will implement the writer defined in `ANALYSIS_LOG_V3_SPEC.md` in parallel.
 
 ## Key Decisions
 
-- Keep the existing v2 path working while v3 lands.
-- Add a dedicated v3 parser/runtime path instead of contorting the v2 importer.
+- Delete all v1 and v2 parser, runtime, and type code — no compatibility shims.
+- Replace the v2 importer wholesale with a v3 parser/runtime path.
 - Treat concatenated physical files as one logical stream by default.
 - Use the earliest seed as bootstrap for stitched replay.
-- Treat later seeds as continuity checkpoints.
-- Split or downgrade only when continuity checks fail.
+- Treat later seeds as continuity checkpoints unless continuity checks fail.
+- Split continuity handling into:
+  - early import-time continuity checks
+  - later semantic checkpoint validation once the runtime can represent the needed state
+- Add an explicit logical segment / supported-range model early.
+- Preserve source-file boundaries and provenance through import persistence and reload.
+- Use schema-specific types and runtime contracts, with shared normalization helpers where appropriate.
+- Use reducer/state-applicator abstractions for lifecycle handling to avoid duplicated event-family logic.
 - Keep `aps.determine_basal` validation-only.
 - Treat actual top-level events as authoritative replay history.
-- Model mutable event families with lifecycle/mutation semantics.
+- Treat `pump.enact` as required for exact-support gating when the spec says it is required, even if it first lands as diagnostic-only runtime data.
 
 ## External Contract With AndroidAPS
 
@@ -38,6 +47,7 @@ Before emulator implementation starts in earnest, align with AndroidAPS on these
 - stable v3 event names and payloads
 - stable lifecycle values per event family
 - stable entity identity fields
+- stable coverage semantics for exact replay
 - sample logs for each required scenario
 - whether AndroidAPS writes per-file provenance metadata
 - whether AndroidAPS can emit explicit `sourceFileId` or only implicit file ordering
@@ -47,6 +57,7 @@ Required AndroidAPS sample fixtures:
 - one continuous single-file v3 log
 - one continuous multi-file rollover log with no real gap
 - one concatenated log with a real gap / restart
+- one contradictory overlap / duplicate conflict example
 - temp basal enactment success / modify / fail examples
 - extended bolus start / early cancel / invalidate examples
 - carbs add / update / invalidate examples
@@ -59,9 +70,11 @@ Required AndroidAPS sample fixtures:
 The current runtime is strongly v2-shaped:
 
 - `src/lib/readaapslog.ts` merges repeated seeds and only understands bolus/temp-basal top-level events
+- `src/routes/+page.svelte` concatenates file text with `logs.join('\n')`
+- persisted saved logs flatten imported content instead of preserving source boundaries
 - `src/lib/types.ts` only models replay history as bolus + temp basal
 - `src/lib/replay/runtimeContract.ts` assumes exactly one usable merged seed and one flat top-level loop-dosing stream
-- `src/lib/replay/timeline.ts` only builds loop-controlled dosing entries
+- `src/lib/replay/timeline.ts` only builds loop-controlled dosing entries and currently uses inefficient slice/filter access patterns
 - `src/lib/replay/branchRunner.ts` rebuilds IOB from bolus/temp-basal history only
 - `src/lib/replay/branch.ts` assumes fixed non-loop events do not yet participate in runtime replay
 
@@ -78,32 +91,45 @@ Tasks:
   - lifecycle field names and values
   - minimum required payload fields
   - continuity metadata semantics
+  - exact replay coverage requirements
   - pump enact correlation fields
 - Add a short appendix to `ANALYSIS_LOG_V3_SPEC.md` if needed with:
   - lifecycle value table per event family
   - entity identity rules
   - continuity warning thresholds to tune later
-- Define which v3 fields are hard-required for `exact_replay_supported` versus only warnings.
+  - explicit continuity failure behavior
+- Define a strict exact-support matrix for v3:
+  - required seed sections
+  - required coverage states
+  - required top-level event families
+  - whether importer support alone is sufficient or actual stream presence is required
+  - how `pump.enact` affects exactness versus validation-only support
+- Document one replay-contract exception clearly:
+  - spec-level same-timestamp ordering says enacted events precede `aps.determine_basal`
+  - runtime preserves the existing post-frame application rule for same-timestamp loop-controlled events that are outcomes of that frame
 
 Suggested output:
 
 - spec freeze note in `ANALYSIS_LOG_V3_SPEC.md`
 - one folder of AndroidAPS-provided v3 sample fixtures under `src/lib/fixtures/` or `test-data/`
 
-## Phase 1: Introduce v3 Types And Parser Surface
+## Phase 1: Define Source-aware Import, Persistence, And Logical Range Architecture
 
-Goal: represent v3 data cleanly without breaking the v2 code path.
+Goal: make multi-file v3 import representable before parser/runtime work starts.
 
-### 1.1 Add new parser entrypoint
+This phase is foundational and must happen before continuity or runtime work.
+
+### 1.1 Preserve import source boundaries
 
 Current issue:
 
-- `src/routes/+page.svelte` concatenates file text with `logs.join('\n')`
-- `parseLog(log: string)` loses physical file boundaries and source names
+- `src/routes/+page.svelte` concatenates selected file text into one string
+- saved-log persistence stores flattened `rawContent`
+- source provenance is lost after import
 
 Implementation:
 
-- add a new import entrypoint in `src/lib/readaapslog.ts` or a new module such as `src/lib/analysisImport.ts`
+- add a new import entrypoint such as `src/lib/analysisImport.ts`
 - introduce:
 
 ```ts
@@ -112,36 +138,94 @@ type ImportedAnalysisSource = {
   order: number;
   content: string;
 };
-
-parseAnalysisSources(sources: ImportedAnalysisSource[]): ParsedAnalysisLog
 ```
 
-- keep `parseLog(log: string)` as a compatibility wrapper for tests and single-file imports
-- update `src/routes/+page.svelte` to pass the selected files as structured sources rather than pre-flattening text
+- update UI import flow to pass structured sources rather than pre-joined text
+- update saved-log persistence so imported source boundaries survive reload
+- store per-source metadata needed for diagnostics and re-parsing
 
-### 1.2 Expand core types
+### 1.2 Define logical segment / supported-range model
+
+Current issue:
+
+- today the repo exposes one global `ParsedAnalysisLog` and one global runtime support verdict
+- the spec allows split/downgrade behavior when continuity fails, but there is no data shape for it
+
+Implementation:
+
+- add explicit types for logical replay ranges, for example:
+
+```ts
+type ReplaySupportedRange = {
+  startTime: number;
+  endTime?: number;
+  mode: "exact_replay_supported" | "validation_only_unsupported";
+  reasons: ReplayRuntimeUnsupportedReason[];
+  sourceSpan: ReplayImportSourceRef[];
+};
+
+type ReplayLogicalSegment = {
+  bootstrapSeed: ReplaySeed;
+  checkpointSeeds: ReplaySeedCheckpoint[];
+  ranges: ReplaySupportedRange[];
+};
+```
+
+- decide one concrete runtime policy for continuity failure representation:
+  - split into a new logical segment, or
+  - keep one segment but mark the later range validation-only
+- expose this model in parsed output rather than leaving it implicit
+
+### 1.3 Use a v3-only parsed representation
+
+v1 and v2 types are deleted. There is no discriminated union for old schemas — only a v3 type.
+
+Implementation:
+
+- delete `ParsedAnalysisLogV2` and any v1/v2 type variants
+- use a single `ParsedAnalysisLogV3` as the canonical parsed output type
+- add schema-specific runtime contract types for v3 only
+
+## Phase 2: Front-load Fixture-driven Import, Ordering, And Continuity Tests
+
+Goal: lock down parser behavior before runtime refactors.
+
+Tests to add first:
+
+- source-aware multi-file import preserves boundaries and provenance
+- file order versus timestamp order rules are deterministic
+- rollover overlap dedupe works
+- overlap conflict detection works
+- explicit `continuity.reason` / `hadPriorGap` downgrade behavior works
+- earliest-seed stitched import does not zero earlier basal incorrectly
+- future temp events do not affect earlier frames
+
+These tests should land before deep runtime changes.
+
+## Phase 3: Introduce v3 Types, Canonical Event Families, And Shared Reducer Abstractions
+
+Goal: represent v3 data cleanly and avoid duplication in lifecycle handling.
 
 Files:
 
 - `src/lib/types.ts`
 
-Add:
+Add schema v3 record types for:
 
-- schema v3 record types for:
-  - `replay.seed`
-  - `glucose.sample`
-  - `treatment.bolus`
-  - `treatment.temp_basal`
-  - `treatment.extended_bolus`
-  - `treatment.carbs`
-  - `treatment.temp_target`
-  - `treatment.profile_switch`
-  - `treatment.effective_profile_switch`
-  - `system.running_mode`
-  - `pump.enact`
-  - `aps.determine_basal`
-- lifecycle/mutation unions per event family
-- explicit source provenance:
+- `replay.seed`
+- `glucose.sample`
+- `treatment.bolus`
+- `treatment.temp_basal`
+- `treatment.extended_bolus`
+- `treatment.carbs`
+- `treatment.temp_target`
+- `treatment.profile_switch`
+- `treatment.effective_profile_switch`
+- `system.running_mode`
+- `pump.enact`
+- `aps.determine_basal`
+
+Add explicit provenance:
 
 ```ts
 type ReplayImportSourceRef = {
@@ -152,11 +236,7 @@ type ReplayImportSourceRef = {
 };
 ```
 
-- v3 seed/checkpoint metadata types
-- checkpoint comparison result types
-- continuity warning codes and diagnostics
-
-Refactor existing types so `ReplayCanonicalEvent` becomes a wider union, split into:
+Refactor canonical event modeling into schema-appropriate unions such as:
 
 - `ReplayCanonicalLoopEvent`
 - `ReplayCanonicalFixedEvent`
@@ -164,68 +244,45 @@ Refactor existing types so `ReplayCanonicalEvent` becomes a wider union, split i
 - `ReplayCanonicalPumpEnactEvent`
 - `ReplayCanonicalCheckpointSeed`
 
-Add explicit runtime state containers for shared non-loop facts:
-
-- active temp target
-- active running mode
-- active effective profile snapshot
-- active extended bolus
-- meal/carb history
-
-### 1.3 Add a v3-specific parsed representation
-
-Avoid forcing v3 data into the v2 `ParsedAnalysisLog` shape too early.
-
-Recommended direction:
+Add one reusable abstraction for event-family lifecycle handling, for example:
 
 ```ts
-type ParsedAnalysisLog = {
-  schemaVersion: number;
-  frames: ReplayFrame[];
-  diagnostics: ReplayDiagnostic[];
-  replaySeed?: ReplaySeed;
-  canonicalEvents: ReplayCanonicalEvent[];
-  continuityCheckpoints: ReplaySeedCheckpoint[];
-  importSources: ReplayImportSourceSummary[];
-  fidelitySummary: ReplayFidelity;
-  replayRuntime: ReplayRuntimeContractResult;
+type ReplayEventReducer<State, Event> = {
+  apply(state: State, event: Event): State;
 };
 ```
 
-Keep the old fields temporarily if needed, but plan to phase out v2-only fields like `bolusData` once consumers move to canonical events.
+Use this shared reducer/state-applicator model for:
 
-## Phase 2: Refactor Import Parsing Around Schema-specific Normalizers
+- import-time continuity reasoning
+- timeline building
+- branch replay state application
+- checkpoint comparison
 
-Goal: support v2 and v3 cleanly with separate normalization logic.
+Do not stuff non-insulin state into `ReplayHistoryItem`.
+
+Keep insulin history separate from shared non-loop state.
+
+## Phase 4: Replace Parsing With A v3 Schema-specific Normalizer
+
+Goal: delete v2 parsing logic entirely and replace with a clean v3 parser.
 
 Files:
 
-- `src/lib/readaapslog.ts`
-- optionally split into:
-  - `src/lib/analysis/v2Parser.ts`
+- `src/lib/readaapslog.ts` — **delete**
+- replace with:
   - `src/lib/analysis/v3Parser.ts`
   - `src/lib/analysis/normalization.ts`
 
 Implementation:
 
-- keep the record-splitting logic reusable
+- keep record-splitting logic reusable
 - parse each source file separately so provenance includes source name/order
-- normalize records into canonical v3-oriented event objects
+- normalize records into canonical event objects
+- first v3 seed becomes `bootstrapSeed`
+- later seeds become `checkpointSeeds`
 - do not merge later seeds into the bootstrap seed
-- store later seeds as `continuityCheckpoints`
-
-V3 parser rules:
-
-- first encountered v3 seed becomes bootstrap seed
-- later seeds are checkpoint seeds
-- top-level events are normalized into canonical event families
-- canonical events preserve:
-  - event family
-  - lifecycle/mutation
-  - stable entity id
-  - timestamp
-  - source provenance
-  - raw schema version
+- preserve raw source provenance and schema version on each canonical event
 
 Dedupe rules to implement:
 
@@ -243,57 +300,76 @@ Important parser output:
 - `fixedEvents[]`
 - `glucoseEvents[]`
 - `pumpEnactEvents[]`
+- `logicalSegments[]` or `supportedRanges[]`
 
-## Phase 3: Add Continuity Checking For Concatenated Files
+## Phase 5: Add Early Import-time Continuity Checks
 
-Goal: make earliest-seed stitching safe and explicit.
+Goal: make earliest-seed stitching safe and explicit before runtime semantic comparison exists.
 
 Files:
 
 - new `src/lib/replay/continuity.ts`
 - `src/lib/readaapslog.ts`
-- `src/lib/replay/runtimeContract.ts`
+
+This phase must only depend on data available from import/provenance, not on rich runtime state that is introduced later.
+
+Checks to implement now:
+
+- source order validation
+- file-order versus timestamp-order diagnostics
+- frame gap thresholds
+- glucose-sample gap thresholds
+- treatment-activity gap thresholds
+- explicit checkpoint metadata:
+  - `continuity.reason`
+  - `hadPriorGap`
+- overlap/dedupe conflicts
+- ambiguous contradictory ordering after dedupe
+
+Add diagnostics/warning codes, for example:
+
+- `continuity_gap_detected`
+- `source_order_timestamp_conflict`
+- `concatenated_overlap_deduped`
+- `concatenated_overlap_conflict`
+- `checkpoint_reason_requires_split`
+
+Runtime/range policy:
+
+- if early continuity checks pass, keep one stitched logical stream
+- if checks warn but are not fatal, keep exact support possible with warnings
+- if checks fail, create a later range boundary or segment boundary explicitly
+- never silently continue after a fatal continuity conflict
+
+## Phase 6: Add Indexed Timeline / Cursor Architecture
+
+Goal: avoid `O(frames x events)` behavior before v3 expands event volume.
+
+Files:
+
+- `src/lib/replay/timeline.ts`
+- `src/lib/types.ts`
+
+Current issue:
+
+- current timeline access relies on repeated filtering/slicing
+- v3 adds many more event families and can easily make this too slow
 
 Implementation:
 
-- define continuity thresholds for:
-  - frame gap
-  - glucose sample gap
-  - treatment gap
-- inspect later checkpoint seeds for explicit gap indicators:
-  - `continuity.reason`
-  - `hadPriorGap`
-- compare replayed state to checkpoint state at checkpoint time
+- introduce indexed/cursor-based traversal for ordered event streams
+- pre-sort once, then advance cursors as frames progress
+- support separate cursors or indexed views for:
+  - loop events
+  - fixed non-loop events
+  - glucose events
+  - pump enact diagnostic events
 
-Checkpoint comparisons should cover at minimum:
+This phase should land before widening runtime event application.
 
-- active temp basal
-- seeded basal profile hash / effective profile signature
-- active extended bolus
-- active temp target
-- running mode
-- meal summary if present
+## Phase 7: Generalize The Runtime Contract To v3 And Tie It To Coverage Semantics
 
-Add new diagnostics/warning codes, for example:
-
-- `continuity_gap_detected`
-- `checkpoint_temp_conflict`
-- `checkpoint_profile_conflict`
-- `checkpoint_running_mode_conflict`
-- `checkpoint_extended_bolus_conflict`
-- `concatenated_overlap_deduped`
-- `concatenated_overlap_conflict`
-
-Runtime policy:
-
-- if continuity checks pass, keep one stitched logical stream
-- if continuity checks warn but are not fatal, allow exact replay with warnings
-- if continuity checks show contradictory causal history, downgrade the later range or split internally
-- never silently continue after a hard checkpoint conflict
-
-## Phase 4: Generalize The Runtime Contract To v3
-
-Goal: make runtime replay consume explicit event families instead of one flat dosing stream.
+Goal: make runtime replay consume explicit event families with strict exact-support gating.
 
 Files:
 
@@ -302,8 +378,11 @@ Files:
 
 Implementation:
 
-- preserve the existing v2 contract builder as a dedicated code path
-- add a new v3 runtime contract shape
+- delete the v2 runtime contract builder entirely
+- implement the v3 runtime contract shape as the sole path
+- make exact-support checks depend on both:
+  - seed `coverage`
+  - actual stream presence for mandatory v3 event families
 
 Suggested contract:
 
@@ -317,17 +396,21 @@ type ReplayRuntimeContractV3 = {
   glucoseEvents: ReplayCanonicalGlucoseEvent[];
   pumpEnactEvents: ReplayCanonicalPumpEnactEvent[];
   checkpoints: ReplaySeedCheckpoint[];
+  ranges: ReplaySupportedRange[];
   diagnostics: ReplayDiagnostic[];
 };
 ```
 
-Exact replay sufficiency checks for v3:
+Exact replay sufficiency checks for v3 must cover:
 
 - bootstrap seed present
 - bootstrap seed includes required seed sections
-- required top-level event families are supported by the importer
-- no fatal continuity conflict
+- required seed coverage states are `complete` when the spec requires them
+- required top-level event families are present when the spec requires them
+- importer supports every required event family
+- no fatal continuity conflict in the active supported range
 - event ordering deterministic after dedupe
+- required `pump.enact` stream present if spec freeze keeps it mandatory for exact support
 
 New unsupported reason codes likely needed:
 
@@ -337,8 +420,9 @@ New unsupported reason codes likely needed:
 - `unsupported_v3_event_family`
 - `continuity_conflict`
 - `missing_required_v3_event_stream`
+- `insufficient_v3_coverage`
 
-## Phase 5: Expand Canonical History And Replay State
+## Phase 8: Expand Canonical Insulin History And Replay State
 
 Goal: let replay evolve from explicit v3 events.
 
@@ -348,7 +432,7 @@ Files:
 - `src/lib/replayHistory.ts`
 - `src/lib/replay/branchRunner.ts`
 
-### 5.1 Extend replay history model
+### 8.1 Extend replay history model
 
 Current issue:
 
@@ -356,16 +440,16 @@ Current issue:
 
 Implementation:
 
-- extend `ReplayHistoryItem` to include extended bolus history items
+- extend insulin history to include extended bolus history items
 - add helpers for:
   - dedupe key generation
   - timestamp resolution
   - active extended bolus resolution
   - cancellation/invalidation application
 
-Do not overload temp basal history to represent extended bolus.
+Do not overload temp-basal history to represent extended bolus.
 
-### 5.2 Fix current-temp reconstruction bug while refactoring
+### 8.2 Fix current-temp reconstruction bug while refactoring
 
 Current issue:
 
@@ -374,17 +458,18 @@ Current issue:
 Implementation:
 
 - change temp resolution to ignore temp basal entries with `timestamp > now`
-- add regression tests for the earlier zero-basal bug across concatenated files
+- keep regression tests for the earlier zero-basal bug across concatenated files
 
-### 5.3 Expand branch state
+### 8.3 Expand branch/shared state
 
-`ReplayBranchState` should gain explicit shared-state sections such as:
+`ReplayBranchState` or adjacent shared state should gain explicit sections such as:
 
 - `activeTempTarget`
 - `activeRunningMode`
 - `activeEffectiveProfile`
 - `activeExtendedBolus`
 - `carbEntries`
+- `glucoseSamples`
 - `sharedEventApplications`
 
 Keep the branch independence contract:
@@ -392,63 +477,34 @@ Keep the branch independence contract:
 - loop-controlled history remains branch-local after split
 - fixed non-loop imported events remain shared facts applied to both branches
 
-## Phase 6: Expand The Timeline Model
+## Phase 9: Expand The Timeline Model And Apply Shared Non-loop Events
 
-Goal: schedule all imported v3 events deterministically.
+Goal: schedule all imported v3 events deterministically and apply them through shared reducers.
 
 Files:
 
 - `src/lib/replay/timeline.ts`
-- `src/lib/types.ts`
-
-Implementation:
-
-- replace the current `loopControlledEntries`-only timeline builder with one that builds:
-  - loop-controlled insulin entries
-  - fixed non-loop entries
-  - glucose entries
-  - optional enactment/diagnostic entries
-
-Suggested ordering at the same timestamp:
-
-1. fixed non-loop state changes already in force
-2. glucose sample events
-3. determine-basal frame
-4. same-timestamp logged loop-controlled enactments applied after the frame when they are the outcome of that frame
-
-That preserves the existing split-boundary behavior while allowing non-loop state to affect the frame.
-
-Add timeline entry types for:
-
-- carbs
-- temp target changes
-- running mode changes
-- effective profile changes
-- extended bolus changes
-- glucose samples
-
-Pump enactment events should not drive insulin history directly, but they should remain in a side timeline for diagnostics and validation.
-
-## Phase 7: Teach The Branch Runner To Apply Fixed Non-loop Events
-
-Goal: make replayed state match AndroidAPS context over time.
-
-Files:
-
 - `src/lib/replay/branchRunner.ts`
 - `src/lib/replay/branch.ts`
 
 Implementation:
 
-- add functions to apply fixed events into branch/shared state before a frame:
-  - `applyCarbEvent(...)`
-  - `applyTempTargetEvent(...)`
-  - `applyRunningModeEvent(...)`
-  - `applyEffectiveProfileSwitchEvent(...)`
-  - `applyExtendedBolusEvent(...)`
-  - `applyGlucoseSampleEvent(...)`
+- replace the current loop-only timeline builder with one that schedules:
+  - loop-controlled insulin entries
+  - fixed non-loop entries
+  - glucose entries
+  - optional enactment/diagnostic entries
 - preserve the current two-phase loop-dosing application at frame boundaries
-- feed updated state into `deriveBranchStepInput(...)`
+- use shared reducer/state-applicator helpers rather than hand-coded per-family lifecycle logic
+
+Runtime ordering contract:
+
+1. fixed non-loop state changes already in force
+2. glucose sample events
+3. determine-basal frame
+4. same-timestamp logged loop-controlled enactments applied after the frame when they are outcomes of that frame
+
+That ordering is an explicit replay-contract exception to the broader spec wording and should be documented as such.
 
 Important behavior changes:
 
@@ -457,7 +513,41 @@ Important behavior changes:
 - temp targets and running mode should evolve from event state rather than staying seed-only
 - original branch glucose state should be seeded and advanced from explicit glucose events when available
 
-## Phase 8: Add Extended Bolus Support To Replay IOB
+## Phase 10: Add Semantic Checkpoint Validation
+
+Goal: compare replayed state to later checkpoint seeds after the runtime can represent the needed state.
+
+Files:
+
+- `src/lib/replay/continuity.ts`
+- `src/lib/replay/runtimeContract.ts`
+- `src/lib/replay/branchRunner.ts`
+
+Checkpoint comparisons should cover at minimum:
+
+- active temp basal
+- seeded basal profile hash / effective profile signature
+- active extended bolus
+- active temp target
+- running mode
+- meal summary if present
+
+Add diagnostics/warning codes, for example:
+
+- `checkpoint_temp_conflict`
+- `checkpoint_profile_conflict`
+- `checkpoint_running_mode_conflict`
+- `checkpoint_extended_bolus_conflict`
+- `checkpoint_meal_conflict`
+
+Policy:
+
+- if checkpoint comparisons agree, keep one stitched logical stream
+- if they warn but are not fatal, allow exact replay with warnings
+- if they show contradictory causal history, downgrade the later range or split internally using the explicit range model
+- never silently continue after a hard checkpoint conflict
+
+## Phase 11: Add Extended Bolus Support To Replay IOB
 
 Goal: align replay insulin math with AndroidAPS behavior.
 
@@ -483,7 +573,7 @@ Implementation:
 
 This is one of the highest-risk technical areas. Do not fake it in TypeScript if Kotlin parity is required.
 
-## Phase 9: Add Pump Enactment Diagnostics
+## Phase 12: Add Pump Enactment Diagnostics
 
 Goal: show recommendation-versus-actual behavior without making enactment the insulin source of truth.
 
@@ -507,60 +597,36 @@ Implementation:
 
 Pump enactment should remain diagnostic/validation state unless future requirements make it needed for causal runtime branching.
 
-## Phase 10: UI And Import Workflow Changes
-
-Goal: make the new behavior visible and understandable to the user.
-
-Files:
-
-- `src/routes/+page.svelte`
-- any import summary / charting state modules
-
-Implementation:
-
-- import multiple files as structured sources, not pre-joined text
-- show source file names in diagnostics when continuity issues are found
-- show continuity warnings such as:
-  - likely file rollover only
-  - likely real gap / restart
-  - checkpoint conflict at later seed
-- offer a clear message when exact replay is downgraded and suggest starting from a later file if needed
-
-Charting:
-
-- plot effective basal from branch state as today
-- later add annotations for:
-  - temp target changes
-  - profile switches
-  - running mode changes
-  - enactment failures
-
-## Phase 11: Validation And Regression Tests
+## Phase 13: Validation And Regression Tests
 
 Goal: make the v3 path safe to land incrementally.
 
-### 11.1 Parser tests
+### 13.1 Parser and import tests
 
 - v3 record decoding for each event family
 - lifecycle decoding and identity handling
 - concatenated physical files preserve source provenance
 - rollover overlap dedupe
 - invalidation application ordering
+- source-aware saved-log reload behavior
 
-### 11.2 Runtime contract tests
+### 13.2 Runtime contract and range tests
 
 - exact replay supported for a complete stitched continuous log
 - warning-only continuity checkpoint from file rollover
 - downgrade on explicit restart/gap checkpoint
 - downgrade on contradictory checkpoint state
+- exact support tied to coverage completeness and mandatory stream presence
 
-### 11.3 Timeline tests
+### 13.3 Timeline/cursor tests
 
+- cursor advancement is deterministic
 - same-timestamp fixed event ordering
 - same-timestamp glucose ordering
 - same-timestamp loop-controlled post-frame ordering
+- no `O(frames x events)` fallback behavior in critical paths
 
-### 11.4 Replay-state tests
+### 13.4 Replay-state tests
 
 - temp target changes affect later frames
 - effective profile changes affect later frames
@@ -568,52 +634,56 @@ Goal: make the v3 path safe to land incrementally.
 - carb updates affect later meal state
 - extended bolus changes affect IOB
 
-### 11.5 Validation/report tests
+### 13.5 Validation/report tests
 
 - recommendation exists but enactment fails
 - recommendation modified by pump rounding
 - successful enactment with matching treatment event
 - successful enactment with missing treatment event warning
 
-### 11.6 Regression tests
+### 13.6 Regression tests
 
 - multi-file stitched import does not zero earlier basal incorrectly
 - future temp events do not affect earlier frames
-- earliest seed stitched replay remains exact across rollover-only file boundaries
+- earliest-seed stitched replay remains exact across rollover-only file boundaries
 
 ## Suggested Execution Order
 
 Implement in this order to keep risk controlled:
 
-1. freeze v3 contract and collect fixtures
-2. add structured multi-file import entrypoint
-3. add v3 types and schema-specific parser split
-4. add checkpoint/continuity diagnostics
-5. generalize runtime contract for v3
-6. fix future-temp bug in current-temp resolution
-7. expand timeline and branch state for fixed non-loop events
-8. add glucose event support
-9. add effective profile / running mode / temp target / carbs application
-10. add extended bolus replay history and Kotlin calc-engine support
-11. add pump enactment diagnostics
-12. wire UI continuity/import reporting
-13. add full regression suite and migrate fixtures
+1. freeze v3 contract and exact-support matrix
+2. add source-aware import/persistence model and logical range architecture
+3. front-load import/order/continuity fixture tests
+4. add v3 types, canonical event families, and shared reducer abstractions
+5. split parser into schema-specific normalizers
+6. add early import-time continuity diagnostics
+7. add indexed timeline / cursor architecture
+8. generalize runtime contract for v3 and tie gating to coverage + stream presence
+9. fix future-temp bug in current-temp resolution
+10. expand replay state and insulin history
+11. widen timeline and apply shared non-loop events
+12. add semantic checkpoint validation
+13. add extended bolus replay history and Kotlin calc-engine support
+14. add pump enactment diagnostics
+15. finish validation/regression suite and migrate fixtures
 
 ## Rollout Strategy
 
 Recommended rollout:
 
-- keep v2 runtime path untouched until v3 parser/tests are stable
-- land v3 import/diagnostics before enabling v3 runtime replay by default
-- gate v3 runtime support behind exact sufficiency checks
+- delete all v1 and v2 code (parser, runtime contract, types, persistence) before or alongside landing v3
+- do not keep v1/v2 as fallback paths at any point
+- land v3 import/persistence/diagnostics before enabling v3 runtime replay by default
+- gate v3 runtime support behind strict exact sufficiency checks
 - once AndroidAPS fixtures are stable, add parity fixtures to CI
 
 ## Definition Of Done
 
 The emulator-side v3 work is done when:
 
-- v3 logs import with source-aware provenance
-- concatenated physical files stitch from the earliest seed by default
+- v3 logs import with source-aware provenance that survives persistence/reload
+- concatenated physical files stitch from the earliest seed by default when continuity holds
+- logical segment/range boundaries are explicit when continuity fails
 - later seeds act as continuity checkpoints
 - continuity failures are surfaced clearly
 - replay consumes explicit top-level v3 events rather than inferred determine-basal outputs
