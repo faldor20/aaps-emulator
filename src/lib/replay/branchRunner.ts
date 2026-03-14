@@ -249,6 +249,7 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
         },
         replayFidelity: fidelity,
         validation,
+        glucoseStatus: step.glucoseStatus,
     };
 }
 

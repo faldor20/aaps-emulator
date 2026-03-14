@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import multiStepDivergenceLog from '../fixtures/golden/multi-step-divergence.jsonl?raw';
 import seededExactLog from '../fixtures/golden/seeded-exact.jsonl?raw';
 import realAnalysisLog from '../../../test-data/analysis.log?raw';
+import realAnalysisLog2 from '../../../test-data/analysis-2.log?raw';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport } from './validation';
@@ -28,7 +29,7 @@ const insulinConfig = {
 
 describe('replay performance and growth guards', () => {
     it('keeps replay state growth bounded for exact-v2 fixtures', () => {
-        const fixtures = [extractSchemaV2Segment(realAnalysisLog), seededExactLog];
+        const fixtures = [extractSchemaV2Segment(realAnalysisLog), extractSchemaV2Segment(realAnalysisLog2), seededExactLog];
 
         fixtures.forEach((fixture) => {
             const parsed = parseLog(fixture);

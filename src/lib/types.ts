@@ -665,6 +665,7 @@ export type EmulationBranch = DetermineBasalResultWithTime & {
     insulin: InsulinSnapshot;
     replayFidelity: ReplayFidelity;
     validation?: BranchValidation;
+    glucoseStatus?: GlucoseStatus;
 }
 
 export type EmulationResult = {

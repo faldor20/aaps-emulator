@@ -142,6 +142,7 @@ export function parseLog(log: string): ParsedAnalysisLog {
     let replaySeedRecordCount = 0;
     let schemaVersion = 1;
     let ingestOrder = 0;
+    let lastFrameIndex = -1;
 
     for (const parsedLine of splitAnalysisRecords(log)) {
         const lineNumber = parsedLine.lineNumber;
@@ -158,6 +159,7 @@ export function parseLog(log: string): ParsedAnalysisLog {
         if (record.event === 'aps.determine_basal') {
             const input = normalizeDetermineBasalData(record.inputs);
             steps.push(input);
+            lastFrameIndex = frames.length;
             frames.push({
                 timestamp: record.timestamp,
                 algorithm: record.algorithm,
@@ -169,6 +171,19 @@ export function parseLog(log: string): ParsedAnalysisLog {
 
         if (record.event === 'treatment.bolus') {
             const normalizedBolus = normalizeBolusData(record.bolus);
+            // Enrich the preceding frame's loggedResult.units from an adjacent treatment.bolus
+            // event when the aps.determine_basal record did not embed its own result. This
+            // handles log formats where the bolus delivery is recorded as a separate event
+            // rather than embedded in the determine-basal result.
+            if (lastFrameIndex >= 0) {
+                const precedingFrame = frames[lastFrameIndex];
+                if (precedingFrame && precedingFrame.loggedResult?.units === undefined) {
+                    precedingFrame.loggedResult = {
+                        ...precedingFrame.loggedResult,
+                        units: normalizedBolus.amount,
+                    };
+                }
+            }
             bolusData.push(normalizedBolus);
             const provenance = createProvenance(record, lineNumber, ingestOrder, 'treatment.bolus');
             const event = createCanonicalBolusEvent({

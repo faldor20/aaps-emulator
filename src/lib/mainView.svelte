@@ -269,10 +269,50 @@
           <div class="grid md:grid-cols-2 gap-6">
             {#each [$activePredictionComparison.original, $activePredictionComparison.emulated] as branch}
               {#if branch.branch}
-                <div class="space-y-2">
-                  <h4 class="font-semibold uppercase text-sm tracking-wider {branch.mode === 'original' ? 'text-blue-600' : 'text-teal-600'}">
-                    {branch.mode} Branch
-                  </h4>
+                <div class="space-y-4">
+                  <div class="flex items-center justify-between">
+                    <h4 class="font-semibold uppercase text-sm tracking-wider {branch.mode === 'original' ? 'text-blue-600' : 'text-teal-600'}">
+                      {branch.mode} Branch
+                    </h4>
+                  </div>
+                  
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">BG</div>
+                      <div class="text-sm font-mono">{branch.bg.toFixed(1)} <span class="text-[10px]">{branch.isMgDl ? 'mg/dL' : 'mmol'}</span></div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">IOB</div>
+                      <div class="text-sm font-mono">{branch.iob.toFixed(2)} <span class="text-[10px]">U</span></div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Delta</div>
+                      <div class="text-sm font-mono {branch.delta >= 0 ? 'text-green-600' : 'text-red-600'}">
+                        {branch.delta >= 0 ? '+' : ''}{branch.delta.toFixed(1)}
+                      </div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Eventual</div>
+                      <div class="text-sm font-mono">{branch.eventualBG.toFixed(1)}</div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Short Δ</div>
+                      <div class="text-sm font-mono">{branch.shortDelta.toFixed(1)}</div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Long Δ</div>
+                      <div class="text-sm font-mono">{branch.longDelta.toFixed(1)}</div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Activity</div>
+                      <div class="text-sm font-mono">{branch.activity.toFixed(4)}</div>
+                    </div>
+                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
+                      <div class="text-[10px] uppercase text-slate-500 font-bold">Target</div>
+                      <div class="text-sm font-mono">{branch.branch.targetBG.toFixed(1)}</div>
+                    </div>
+                  </div>
+
                   {#if branch.autoISFMessage}
                     <div class="text-xs font-mono bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap">
                       {branch.autoISFMessage}

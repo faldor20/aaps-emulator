@@ -2,6 +2,8 @@ import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'ec
 
 import type { EmulationBranch, EmulationResult, ReplayBranchMode } from '../types.ts';
 
+import { convert_bg } from '../aaps/determineBasal';
+
 type PredictionFamilyKey = 'IOB' | 'ZT' | 'UAM';
 
 type PredictionPoint = {
@@ -23,6 +25,13 @@ type PredictionBranchData = {
     reason: string;
     autoISFMessage: string;
     isMgDl: boolean;
+    iob: number;
+    activity: number;
+    bg: number;
+    eventualBG: number;
+    delta: number;
+    shortDelta: number;
+    longDelta: number;
 };
 
 export type PredictionComparison = {
@@ -85,6 +94,9 @@ function predictionToPoints(values: number[] | undefined, startTime: Date) {
 }
 
 function getBranchData(mode: ReplayBranchMode, branch: EmulationBranch | undefined, startTime: Date): PredictionBranchData {
+    const isMgDl = branch?.is_mg_dl ?? false;
+    const profile = { out_units: isMgDl ? 'mg/dL' : 'mmol/L' };
+
     return {
         mode,
         branch,
@@ -96,7 +108,14 @@ function getBranchData(mode: ReplayBranchMode, branch: EmulationBranch | undefin
         })),
         reason: formatReason(branch?.reason),
         autoISFMessage: branch?.autoISF_msg?.trim() ?? '',
-        isMgDl: branch?.is_mg_dl ?? false,
+        isMgDl,
+        iob: branch?.insulin.iob ?? 0,
+        activity: branch?.insulin.activity ?? 0,
+        bg: branch?.bg ?? 0,
+        eventualBG: branch?.eventualBG ?? 0,
+        delta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : 0,
+        shortDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : 0,
+        longDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : 0,
     };
 }
 
@@ -106,6 +125,11 @@ export function getPredictionComparison(results: readonly EmulationResult[], sta
     if (!row) {
         return undefined;
     }
+
+    // We need to find the frame in the original steps/frames to get the GlucoseStatus
+    // But since we don't have direct access to 'steps' here, we might have to rely on what's in the result.
+    // The result 'og' and 'emulated' are EmulationBranch which includes 'DetermineBasalResultWithTime'.
+    // That result doesn't have the input GlucoseStatus deltas.
 
     return {
         timestamp,

@@ -4,6 +4,7 @@ import multiStepDivergenceLog from '../fixtures/golden/multi-step-divergence.jso
 import partialApproximateLog from '../fixtures/golden/partial-approximate.jsonl?raw';
 import seededExactLog from '../fixtures/golden/seeded-exact.jsonl?raw';
 import realAnalysisLog from '../../../test-data/analysis.log?raw';
+import realAnalysisLog2 from '../../../test-data/analysis-2.log?raw';
 import { convert_bg } from '../aaps/determineBasal';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
@@ -21,16 +22,25 @@ function extractSchemaV2Segment(logText: string): string {
 }
 
 const exactSupportedRealLog = extractSchemaV2Segment(realAnalysisLog);
+const exactSupportedRealLog2 = extractSchemaV2Segment(realAnalysisLog2);
 
-const insulinConfig = {
+type InsulinConfig = {
+    dia: number;
+    peak: number;
+    curve: string;
+    useCustomPeakTime: boolean;
+    insulinPeakTime: number;
+};
+
+const defaultInsulinConfig: InsulinConfig = {
     dia: 9,
     peak: 55,
     curve: 'ultra-rapid',
-    useCustomPeakTime: false,
+    useCustomPeakTime: true,
     insulinPeakTime: 55,
 };
 
-function buildReplayAlignedExactSupportedLog(logText: string) {
+function buildReplayAlignedExactSupportedLog(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
     const parsed = parseLog(logText);
     const results = runReplayEmulation(parsed, insulinConfig);
 
@@ -71,8 +81,8 @@ function buildReplayAlignedExactSupportedLog(logText: string) {
     };
 }
 
-function runUnchangedExactReplay(logText: string = exactSupportedRealLog) {
-    const parsed = buildReplayAlignedExactSupportedLog(logText);
+function runUnchangedExactReplay(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
+    const parsed = buildReplayAlignedExactSupportedLog(logText, insulinConfig);
     const splitTime = parsed.frames[0]?.input.currentTime;
     if (splitTime === undefined) {
         throw new Error('expected at least one replay frame');
@@ -84,8 +94,8 @@ function runUnchangedExactReplay(logText: string = exactSupportedRealLog) {
     };
 }
 
-function analyzeStrongerIsfReplay() {
-    const parsed = parseLog(realAnalysisLog);
+function analyzeStrongerIsfReplay(logText: string, insulinConfig: InsulinConfig = defaultInsulinConfig) {
+    const parsed = parseLog(logText);
     const firstDosingFrameIndex = parsed.frames.findIndex((frame) => (frame.loggedResult?.units ?? 0) > 0);
 
     if (firstDosingFrameIndex < 0) {
@@ -142,7 +152,7 @@ function analyzeStrongerIsfReplay() {
 describe('replay validation reporting', () => {
     it('keeps a fully seeded fixture exact while separating validation drift from fidelity', () => {
         const parsed = parseLog(seededExactLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
 
         expect(report.fidelity.level).toBe('exact');
         expect(report.runtime.mode).toBe('exact_replay_supported');
@@ -158,7 +168,7 @@ describe('replay validation reporting', () => {
 
     it('keeps partial fixtures approximate with stable missing coverage warnings', () => {
         const parsed = parseLog(partialApproximateLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
 
         expect(report.fidelity.level).toBe('approximate');
         expect(report.runtime.mode).toBe('validation_only_unsupported');
@@ -184,7 +194,7 @@ describe('replay validation reporting', () => {
 
     it('computes aggregate drift and emulated divergence for multi-step fixtures', () => {
         const parsed = parseLog(multiStepDivergenceLog);
-        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
+        const results = runReplayEmulation(parsed, defaultInsulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
         const report = buildReplayValidationReport(parsed, results);
 
         expect(report.frames).toHaveLength(3);
@@ -206,14 +216,35 @@ describe('replay validation reporting', () => {
 
     it('dedupes validation warnings for UI consumption', () => {
         const parsed = parseLog(partialApproximateLog);
-        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, defaultInsulinConfig));
         const messages = summarizeValidationWarnings(report);
 
         expect(new Set(messages).size).toBe(messages.length);
     });
 
-    it('matches the logged BG for every frame in the real v2 log', () => {
-        const parsed = parseLog(exactSupportedRealLog);
+    it('allows mixed-schema logs so long as there is a v2 replay.seed record', () => {
+        const parsed = parseLog(realAnalysisLog);
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+    });
+});
+
+describe.each([
+    {
+        name: 'analysis.log',
+        logText: exactSupportedRealLog,
+        fullLogText: realAnalysisLog,
+        insulinConfig: defaultInsulinConfig,
+    },
+    {
+        name: 'analysis-2.log',
+        logText: exactSupportedRealLog2,
+        fullLogText: realAnalysisLog2,
+        insulinConfig: defaultInsulinConfig,
+    },
+])('real v2 log replication: $name', ({ logText, fullLogText, insulinConfig }) => {
+    it('matches the logged BG for every frame', () => {
+        const parsed = parseLog(logText);
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         const results = runReplayEmulation(parsed, insulinConfig);
 
@@ -227,8 +258,8 @@ describe('replay validation reporting', () => {
         });
     });
 
-    it('matches the logged IOB for every frame in the real v2 log', () => {
-        const parsed = parseLog(exactSupportedRealLog);
+    it('matches the logged IOB for every frame', () => {
+        const parsed = parseLog(logText);
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         const results = runReplayEmulation(parsed, insulinConfig);
 
@@ -243,7 +274,7 @@ describe('replay validation reporting', () => {
     });
 
     it('seeds runtime history24 without replaying it before top-level events', () => {
-        const parsed = parseLog(exactSupportedRealLog);
+        const parsed = parseLog(logText);
         if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
             throw new Error('expected exact replay support');
         }
@@ -255,7 +286,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps every aligned exact-supported frame within logged replay tolerances', () => {
-        const parsed = buildReplayAlignedExactSupportedLog(exactSupportedRealLog);
+        const parsed = buildReplayAlignedExactSupportedLog(logText);
         const results = runReplayEmulation(parsed, insulinConfig);
         const report = buildReplayValidationReport(parsed, results);
 
@@ -282,7 +313,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps emulated BG, IOB, and effective basal rate aligned with the original when settings are unchanged', () => {
-        const parsed = parseLog(exactSupportedRealLog);
+        const parsed = parseLog(logText);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
         const report = buildReplayValidationReport(parsed, results);
 
@@ -298,7 +329,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps original replay SMB parity with logged SMB frames', () => {
-        const parsed = parseLog(exactSupportedRealLog);
+        const parsed = parseLog(logText);
         const results = runReplayEmulation(parsed, insulinConfig);
 
         parsed.frames.forEach((frame, index) => {
@@ -312,7 +343,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps unchanged exact replay emulated SMB frames in one-to-one parity with logged SMB frames', () => {
-        const { parsed, results } = runUnchangedExactReplay();
+        const { parsed, results } = runUnchangedExactReplay(logText);
         const loggedSmbFrames = parsed.frames.flatMap((frame, index) => ((frame.loggedResult?.units ?? 0) > 0 ? [index] : []));
         const emulatedSmbFrames = results.flatMap((result, index) => (((result.emulated?.units ?? 0) > 0) ? [index] : []));
 
@@ -332,7 +363,7 @@ describe('replay validation reporting', () => {
     });
 
     it('does not emit emulated SMB units on frames where logged units are absent or zero in unchanged exact replay', () => {
-        const { parsed, results } = runUnchangedExactReplay();
+        const { parsed, results } = runUnchangedExactReplay(logText);
 
         parsed.frames.forEach((frame, index) => {
             const loggedUnits = frame.loggedResult?.units ?? 0;
@@ -345,7 +376,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps unchanged exact replay temp rate and duration aligned frame-by-frame within tolerance', () => {
-        const { parsed, results } = runUnchangedExactReplay();
+        const { parsed, results } = runUnchangedExactReplay(logText);
         const tempCommandFrames = parsed.frames.flatMap((frame, index) => {
             const logged = frame.loggedResult;
             const emulated = results[index].emulated;
@@ -375,7 +406,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps unchanged exact replay emulated IOB aligned with original and logged IOB', () => {
-        const { parsed, results } = runUnchangedExactReplay();
+        const { parsed, results } = runUnchangedExactReplay(logText);
 
         parsed.frames.forEach((frame, index) => {
             const loggedIob = frame.loggedResult?.IOB;
@@ -390,7 +421,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps unchanged exact replay aligned on non-SMB frames', () => {
-        const { parsed, results } = runUnchangedExactReplay();
+        const { parsed, results } = runUnchangedExactReplay(logText);
 
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
@@ -419,7 +450,7 @@ describe('replay validation reporting', () => {
     });
 
     it('keeps stronger-ISF replay IOB from dropping below the unchanged replay after the override frame', () => {
-        const { postOverrideFrames, skippedFrames, comparedFrames, firstAggressiveIobDrop, firstIobIncrease } = analyzeStrongerIsfReplay();
+        const { postOverrideFrames, skippedFrames, comparedFrames, firstAggressiveIobDrop, firstIobIncrease } = analyzeStrongerIsfReplay(fullLogText, insulinConfig);
 
         expect(postOverrideFrames.length).toBeGreaterThan(0);
         expect(skippedFrames).toEqual([]);
@@ -434,11 +465,5 @@ describe('replay validation reporting', () => {
             expect(result.stronger.diagnostics?.postSplitOriginalToEmulatedSyncCount).toBe(0);
             expect((result.strongerIob ?? 0) + BRANCH_VALIDATION_TOLERANCES.iob).toBeGreaterThanOrEqual(result.baselineIob ?? 0);
         });
-    });
-
-    it('allows mixed-schema logs so long as there is a v2 replay.seed record', () => {
-        const parsed = parseLog(realAnalysisLog);
-
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
     });
 });
