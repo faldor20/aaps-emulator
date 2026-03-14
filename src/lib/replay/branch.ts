@@ -5,12 +5,19 @@ import { applyTimelineEntriesToState, cloneBranchState, createInitialBranchState
 import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayValidationReport } from '../types';
 import { convertBgToDisplayUnits, isMmolUnits } from '../units';
 
+/**
+ * Branch-level policy knobs used by the shared replay executor.
+ *
+ * We keep parity and counterfactual replay on one control-flow path and vary only the
+ * policy decisions that differ between the modes.
+ */
 type ReplayExecutionPolicy = {
     mode: ReplayExecutionMode;
     shouldApplyOverride: boolean;
     allowLoggedLoopDosingIngestion: boolean;
 };
 
+/** Upgrades fidelity when replay has to derive glucose inputs rather than trust logged ones. */
 function applyGlucoseApproximationFidelity(fidelity: ReplayFidelity, glucoseState: BranchGlucoseState): ReplayFidelity {
     if (glucoseState.approximationReasons.length === 0) {
         return fidelity;
@@ -35,6 +42,11 @@ function hasDefinedOverrideChanges(profile: OverrideProfile | undefined): boolea
     return Object.values(profile ?? {}).some((value) => value !== undefined);
 }
 
+/**
+ * Distinguishes a present override object from a meaningful post-split input change.
+ * An override can exist while still matching the logged profile exactly, which keeps
+ * replay in parity mode rather than counterfactual mode.
+ */
 function hasProfileOverrideDifference(profile: AutoISFProfile, overrideProfile: OverrideProfile | undefined): boolean {
     if (!overrideProfile) {
         return false;
@@ -43,6 +55,10 @@ function hasProfileOverrideDifference(profile: AutoISFProfile, overrideProfile: 
     return Object.entries(overrideProfile).some(([key, value]) => value !== undefined && profile[key as keyof AutoISFProfile] !== value);
 }
 
+/**
+ * Chooses between exact-parity replay and counterfactual replay based on actual input
+ * divergence after the split point, not merely on the presence of an override object.
+ */
 function resolveReplayExecutionMode(parsedLog: ParsedAnalysisLog, splitTime: number | undefined, overrideProfile: OverrideProfile | undefined): ReplayExecutionMode {
     if (splitTime === undefined || !hasDefinedOverrideChanges(overrideProfile)) {
         return 'parity';
@@ -76,6 +92,7 @@ function resolveReplayExecutionMode(parsedLog: ParsedAnalysisLog, splitTime: num
     return 'parity';
 }
 
+/** Maps the high-level replay mode onto per-frame executor policy. */
 function resolveExecutionPolicy(mode: ReplayExecutionMode, overrideEnabled: boolean): ReplayExecutionPolicy {
     return {
         mode,
@@ -84,6 +101,14 @@ function resolveExecutionPolicy(mode: ReplayExecutionMode, overrideEnabled: bool
     };
 }
 
+/**
+ * Runs both replay branches across the imported determine-basal frames.
+ *
+ * Split semantics are intentionally strict:
+ * - clone original state into emulated state once, immediately before the split-frame decision
+ * - keep branches independent after that point
+ * - do not pre-apply same-timestamp loop dosing before the frame's determine-basal call
+ */
 export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: InsulinConfig, overrideStartTime?: number, overrideProfile?: OverrideProfile): EmulationResult[] {
     const fidelity = parsedLog.fidelitySummary;
     const results: EmulationResult[] = [];
@@ -156,6 +181,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
 
         const reachedSplitFrame = overrideStartTime !== undefined && frame.input.currentTime >= overrideStartTime;
         if (!splitActivated && reachedSplitFrame) {
+            // Both branches must start the split frame from the same pre-decision state.
             emulatedState = cloneBranchState(originalState);
             splitActivated = true;
             splitCloneCount += 1;
@@ -166,6 +192,8 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         }
 
         const policy = resolveExecutionPolicy(executionMode, overrideEnabled);
+        // Entries exactly on the frame boundary are applied after the frame so the split
+        // decision is not contaminated by same-timestamp logged dosing.
         const splitFrameEntries = getTimelineEntriesAtTime(frame.timestamp, timeline.loopControlledEntries);
         const emulatedStateBeforeFrame = emulatedState;
 
@@ -184,7 +212,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalBeforeCount;
         }
         const originalAfterCount = originalState.loggedLoopDosingApplicationCount;
-        originalState = applyTimelineEntriesToState(originalState, splitFrameEntries);
+        originalState = applyTimelineEntriesToState(originalState, splitFrameEntries, frame.input.profile);
         if (splitActivated) {
             originalPostSplitLoggedLoopDosingApplicationCount += originalState.loggedLoopDosingApplicationCount - originalAfterCount;
         }
@@ -207,6 +235,8 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 frame,
                 frameIndex,
                 state: emulatedState,
+                // The emulated branch should not ingest logged future loop dosing unless a
+                // specific policy explicitly allows it.
                 timeline: policy.allowLoggedLoopDosingIngestion ? timeline.loopControlledEntries : [],
                 insulinConfig: insulinConf,
                 fidelity,
@@ -233,6 +263,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             emulatedBranch = emulatedFrame.branch;
             emulatedBranch = withBranchFidelity(emulatedBranch, applyGlucoseApproximationFidelity(fidelity, emulatedState.glucoseState));
             if (splitActivated) {
+                // Diagnostics to catch accidental post-split state aliasing.
                 postSplitOriginalToEmulatedSyncCount += Number(
                     emulatedState.treatmentStore === originalState.treatmentStore
                     || emulatedState.appliedTreatments === originalState.appliedTreatments

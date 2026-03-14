@@ -20,6 +20,8 @@ This emulator now imports only AndroidAPS `analysis.log` exports.
 - Runtime replay never falls back to inferred treatments from logged determine-basal outputs.
 - Parse-only fallback seeds are no longer constructed on the runtime path.
 - Schema sufficiency decision for the current implementation is `current_v2_seed_sufficient` for the frozen runtime contract above; unsupported logs are rejected at runtime instead of approximated.
+- When no temp basal is active, replay must rebuild a neutral `currentTemp` from the branch-local/profile basal schedule at the target timestamp; prefer the active frame/profile `basalprofile`, then `current_basal`, and only fall back to imported seed schedule if frame-local schedule data is missing.
+- Seeded duration-0 neutral temps with a misleading zero rate must be canonicalized back to the scheduled/profile basal whenever schedule data is available, so replay never treats `rate: 0` as the neutral no-temp state.
 
 ## Sample fixture
 For parser development and regression testing, see `src/lib/fixtures/analysis-log.sample.jsonl`.

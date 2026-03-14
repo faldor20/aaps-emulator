@@ -7,6 +7,10 @@ function trimSamples(samples: readonly GlucoseSample[], latestTime: number, maxA
     return samples.filter((sample) => sample.time >= minTime);
 }
 
+/**
+ * Maintains the bounded glucose history window used to derive replay glucoseStatus.
+ * We keep just enough history for the longest derived field we currently compute.
+ */
 export function appendGlucoseSample(state: BranchGlucoseState, sample: GlucoseSample, maxAgeMs = DEFAULT_MAX_SAMPLE_AGE_MS): BranchGlucoseState {
     const retained = trimSamples(state.samples, sample.time, maxAgeMs);
     const withoutNewer = retained.filter((existing) => existing.time < sample.time);

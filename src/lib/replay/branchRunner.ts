@@ -1,6 +1,14 @@
 import { determineBasal, determineBasalUseProfileUnits } from '../aaps/determineBasal';
 import { calculateCanonicalReplayIob } from '../kmp/calcEngine';
-import { appendReplayHistory, buildReplayHistory, getReplayHistoryItemTimestamp, mergeReplayHistorySorted, resolveBasalProfile, resolveCurrentTempFromHistory } from '../replayHistory';
+import {
+    appendReplayHistory,
+    buildNeutralCurrentTemp,
+    buildReplayHistory,
+    getReplayHistoryItemTimestamp,
+    mergeReplayHistorySorted,
+    resolveBasalProfile,
+    resolveCurrentTempFromHistory,
+} from '../replayHistory';
 import { compareLoggedAndReplayed } from './branchComparison';
 import { getTimelineSliceBetween } from './timeline';
 import { applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, updateOriginalGlucoseState } from './glucoseReplay';
@@ -10,6 +18,7 @@ import type {
     BasalRate,
     BranchGlucoseState,
     BranchValidation,
+    CurrentTemp,
     DetermineBasalData,
     EmulationBranch,
     InsulinConfig,
@@ -48,6 +57,11 @@ type RunBranchFrameOutput = {
     validation: BranchValidation;
 };
 
+/**
+ * Replaces only the insulin-model settings on a logged frame input.
+ * Replay stays anchored to imported frame data while still letting the user swap the
+ * insulin preset used by the calculations.
+ */
 function applyInsulinConfig(step: DetermineBasalData, selectedInsulinConfig: InsulinConfig): DetermineBasalData {
     return {
         ...step,
@@ -62,10 +76,15 @@ function buildOverrideProfile(stepProfile: AutoISFProfile, overrideProfile: Over
     return overrideProfile ? { ...stepProfile, ...overrideProfile } : stepProfile;
 }
 
+/** Small helper to keep replay-history branching readable. */
 function isTempBasalTreatment(item: ReplayHistoryItem): item is Extract<ReplayHistoryItem, { eventType: 'Temp Basal' }> {
     return 'eventType' in item && item.eventType === 'Temp Basal';
 }
 
+/**
+ * Converts a full replay history item into the compact summary shape used by replay
+ * diagnostics and tests.
+ */
 function toTreatmentSummary(item: ReplayHistoryItem): ReplayTreatmentSummary {
     if (isTempBasalTreatment(item)) {
         return {
@@ -123,6 +142,10 @@ function cloneValidation(validation: BranchValidation): BranchValidation {
     };
 }
 
+/**
+ * Deep-clones glucose replay state because object identity after the split is part of
+ * the replay contract: original and emulated must not share mutable glucose state.
+ */
 function cloneGlucoseState(glucoseState: BranchGlucoseState): BranchGlucoseState {
     return {
         ...glucoseState,
@@ -138,6 +161,11 @@ function cloneGlucoseState(glucoseState: BranchGlucoseState): BranchGlucoseState
     };
 }
 
+/**
+ * Stops applying an override once the logged profile itself changes beneath it.
+ * This keeps overrides tied to a stable logged baseline rather than silently spanning
+ * over unrelated profile changes in the imported log.
+ */
 export function shouldContinueOverride(previousStep: DetermineBasalData | undefined, currentStep: DetermineBasalData, overrideProfile: OverrideProfile | undefined): boolean {
     if (!previousStep || !overrideProfile) {
         return true;
@@ -153,14 +181,19 @@ export function shouldContinueOverride(previousStep: DetermineBasalData | undefi
     return true;
 }
 
-function resolveReplayBasalProfile(profile: AutoISFProfile, seedBasalProfile?: BasalRate[]): BasalRate[] {
-    if (seedBasalProfile && seedBasalProfile.length > 0) {
-        return seedBasalProfile;
+function buildBranchFallbackCurrentTemp(state: ReplayBranchState, profile: AutoISFProfile, targetTime: number): CurrentTemp {
+    if (state.seed.currentTemp.duration > 0) {
+        return state.seed.currentTemp;
     }
 
-    return resolveBasalProfile(profile);
+    return buildNeutralCurrentTemp(profile, targetTime, state.seed.basalprofile);
 }
 
+/**
+ * Rebuilds IOB from replay history rather than trusting the logged frame snapshots.
+ * That is what makes replay useful as a validator for history ordering and treatment
+ * ingestion bugs.
+ */
 function generateIobFromHistory(
     step: DetermineBasalData,
     profile: AutoISFProfile,
@@ -172,7 +205,7 @@ function generateIobFromHistory(
         new Date(currentTime),
         {
             ...profile,
-            basalprofile: resolveReplayBasalProfile(profile, seedBasalProfile),
+            basalprofile: resolveBasalProfile(profile, seedBasalProfile),
             dia: profile.dia ?? step.profile.dia ?? 9,
             peak: profile.peak ?? step.profile.peak ?? step.profile.insulinPeakTime ?? 0,
             curve: profile.curve ?? step.profile.curve ?? step.profile.insulinModel ?? 'rapid-acting',
@@ -185,6 +218,14 @@ function generateIobFromHistory(
     );
 }
 
+/**
+ * Normalizes determine-basal output into the richer branch result used by the UI and
+ * replay diagnostics.
+ *
+ * `effectiveBasalRate` carries forward an active temp when the current frame did not
+ * emit a fresh temp command. Without that, the chart makes ongoing temps look like they
+ * disappear after the frame where they were issued.
+ */
 function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof determineBasalUseProfileUnits>, iobData: IobData, fidelity: ReplayFidelity, validation: BranchValidation): EmulationBranch {
     const hasNewTemp = result.rate !== undefined && result.duration !== undefined && result.duration > 0;
     const hasActiveTemp = step.currentTemp.duration > 0;
@@ -195,9 +236,7 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
         is_mg_dl: !isMmolUnits(step.profile.out_units),
         effectiveBasalRate: hasNewTemp
             ? result.rate
-            : hasActiveTemp
-                ? step.currentTemp.rate
-                : step.profile.current_basal,
+            : step.currentTemp.rate,
         effectiveBasalDuration: hasNewTemp
             ? result.duration
             : hasActiveTemp
@@ -213,6 +252,11 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
     };
 }
 
+/**
+ * Creates one branch state from the imported runtime seed.
+ * Each branch gets its own mutable containers so post-split evolution can be checked
+ * for accidental cross-pollination.
+ */
 export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchState {
     return {
         lastProcessedTime: undefined,
@@ -234,6 +278,15 @@ export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchS
     };
 }
 
+function resolveStateActiveTemp(state: ReplayBranchState, profile: AutoISFProfile, targetTime: number, history: readonly ReplayHistoryItem[]): CurrentTemp {
+    return resolveCurrentTempFromHistory(
+        history,
+        buildBranchFallbackCurrentTemp(state, profile, targetTime),
+        targetTime,
+    );
+}
+
+/** Compact diagnostic snapshot for first-divergence debugging. */
 export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplayStateFootprint {
     const latestAppliedTreatment = state.appliedTreatments[state.appliedTreatments.length - 1]?.payload.historyItem;
 
@@ -252,6 +305,10 @@ export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplaySt
     };
 }
 
+/**
+ * Deep-clones the mutable parts of branch state at the split boundary.
+ * This is one of the core replay invariants.
+ */
 export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
     return {
         ...state,
@@ -266,7 +323,12 @@ export function cloneBranchState(state: ReplayBranchState): ReplayBranchState {
     };
 }
 
-export function advanceBranchStateToTime(state: ReplayBranchState, timeline: ReplayTimelineEntry[], frameTime: number, _mode: ReplayBranchMode, _fidelity: ReplayFidelity): ReplayBranchState {
+/**
+ * Applies logged loop-controlled dosing strictly before the current frame.
+ * Entries at the exact frame timestamp are intentionally excluded and handled by the
+ * caller after the frame so split-boundary semantics stay deterministic.
+ */
+export function advanceBranchStateToTime(state: ReplayBranchState, timeline: ReplayTimelineEntry[], frameTime: number, profile: AutoISFProfile, _mode: ReplayBranchMode, _fidelity: ReplayFidelity): ReplayBranchState {
     const nextState: ReplayBranchState = {
         ...state,
         treatmentStore: [...state.treatmentStore],
@@ -282,11 +344,16 @@ export function advanceBranchStateToTime(state: ReplayBranchState, timeline: Rep
     }
 
     nextState.lastProcessedTime = frameTime;
-    nextState.activeTemp = resolveCurrentTempFromHistory(nextState.treatmentStore, state.seed.currentTemp ?? { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 }, frameTime);
+    nextState.activeTemp = resolveStateActiveTemp(nextState, profile, frameTime, nextState.treatmentStore);
     return nextState;
 }
 
-export function applyTimelineEntriesToState(state: ReplayBranchState, entries: ReplayTimelineEntry[]): ReplayBranchState {
+/**
+ * Applies same-timestamp timeline entries after a frame has run.
+ * This two-phase application is unusual, but it prevents same-timestamp dosing from
+ * being pre-applied before the determine-basal call that is supposed to create it.
+ */
+export function applyTimelineEntriesToState(state: ReplayBranchState, entries: ReplayTimelineEntry[], profile: AutoISFProfile): ReplayBranchState {
     if (entries.length === 0) {
         return state;
     }
@@ -305,20 +372,20 @@ export function applyTimelineEntriesToState(state: ReplayBranchState, entries: R
 
     nextState.activeTemp = nextState.lastProcessedTime === undefined
         ? nextState.activeTemp
-        : resolveCurrentTempFromHistory(nextState.treatmentStore, nextState.seed.currentTemp ?? { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 }, nextState.lastProcessedTime);
+        : resolveStateActiveTemp(nextState, profile, nextState.lastProcessedTime, nextState.treatmentStore);
 
     return nextState;
 }
 
+/**
+ * Builds the determine-basal input for one branch and one frame from branch-local state.
+ * Current temp and IOB are reconstructed from replay history so branch drift shows up
+ * naturally if history handling is wrong.
+ */
 export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchState, insulinConfig: InsulinConfig, mode: ReplayBranchMode, overrideProfile?: OverrideProfile, glucoseState?: BranchGlucoseState): DetermineBasalData {
     const profile = buildOverrideProfile(frame.input.profile, mode === 'emulated' ? overrideProfile : undefined);
     const insulinHistory = mergeReplayHistorySorted(state.seed.history24, state.treatmentStore);
-    const fallbackCurrentTemp = state.seed.currentTemp ?? {
-        temp: 'absolute',
-        duration: 0,
-        rate: frame.input.profile.current_basal,
-        minutesrunning: 0,
-    };
+    const fallbackCurrentTemp = buildBranchFallbackCurrentTemp(state, profile, frame.input.currentTime);
     const currentTemp = resolveCurrentTempFromHistory(state.treatmentStore, fallbackCurrentTemp, frame.input.currentTime);
     const insulinAwareStep = applyInsulinConfig({
         ...frame.input,
@@ -347,22 +414,39 @@ export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchSta
     };
 }
 
-export function appendResultEvents(state: ReplayBranchState, historyItems: ReplayHistoryItem[]): ReplayBranchState {
+/**
+ * Appends branch-emitted loop-controlled dosing into branch history.
+ * This is what lets the emulated branch become its own post-split insulin world.
+ */
+export function appendResultEvents(state: ReplayBranchState, historyItems: ReplayHistoryItem[], profile: AutoISFProfile): ReplayBranchState {
     if (historyItems.length === 0) {
         return state;
     }
 
+    const treatmentStore = appendReplayHistory(state.treatmentStore, historyItems);
+
     return {
         ...state,
-        treatmentStore: appendReplayHistory(state.treatmentStore, historyItems),
+        treatmentStore,
         activeTemp: state.lastProcessedTime === undefined
             ? state.activeTemp
-            : resolveCurrentTempFromHistory(appendReplayHistory(state.treatmentStore, historyItems), state.seed.currentTemp ?? { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 }, state.lastProcessedTime),
+            : resolveStateActiveTemp(state, profile, state.lastProcessedTime, treatmentStore),
     };
 }
 
+/**
+ * Executes a single frame for a single branch.
+ *
+ * Responsibilities:
+ * - advance branch history to the frame boundary
+ * - rebuild current temp and IOB from branch-local history
+ * - optionally apply replay-derived glucose inputs
+ * - run determine-basal
+ * - append branch-emitted loop dosing for the emulated branch
+ */
 export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput {
-    let state = advanceBranchStateToTime(input.state, input.timeline, input.frame.timestamp, input.mode, input.fidelity);
+    const frameProfile = buildOverrideProfile(input.frame.input.profile, input.mode === 'emulated' ? input.overrideProfile : undefined);
+    let state = advanceBranchStateToTime(input.state, input.timeline, input.frame.timestamp, frameProfile, input.mode, input.fidelity);
     let glucoseState = input.glucoseStateOverride ?? state.glucoseState;
     const shouldRefreshFromCurrentFrame = input.glucoseStateOverride === undefined && glucoseState.seeded;
 
@@ -383,6 +467,8 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     const displayResult = determineBasalUseProfileUnits(step);
     const validation = compareLoggedAndReplayed(input.frame.loggedResult, rawResult);
     const branch = createBranchResult(step, displayResult, step.iobData, input.fidelity, validation);
+    // For the original branch this is validation/debug information. For the emulated
+    // branch it becomes future branch history.
     const replayedHistory = buildReplayHistory(rawResult, new Date(input.frame.input.currentTime));
 
     if (input.mode === 'original' && !shouldUseDerivedGlucose) {
@@ -399,7 +485,7 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     };
 
     if (input.mode === 'emulated') {
-        state = appendResultEvents(state, replayedHistory);
+        state = appendResultEvents(state, replayedHistory, step.profile);
         if (replayedHistory.length > 0) {
             state = {
                 ...state,

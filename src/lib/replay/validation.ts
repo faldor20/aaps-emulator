@@ -28,6 +28,7 @@ const LARGE_DRIFT_THRESHOLDS = {
     variableSens: 5,
 } as const;
 
+/** Removes duplicate warning text so validation output stays readable. */
 function dedupeStrings(values: readonly string[]): string[] {
     return Array.from(new Set(values.filter((value) => value.length > 0)));
 }
@@ -64,6 +65,10 @@ function compareField(
     }
 }
 
+/**
+ * Compares emulated replay against the original branch using the same tolerance model
+ * as logged-vs-replayed validation.
+ */
 function compareBranches(reference: EmulationBranch | undefined, candidate: EmulationBranch | undefined): BranchValidation | undefined {
     if (!reference || !candidate) {
         return undefined;
@@ -120,6 +125,7 @@ function maxDeltaFromValidation(frames: readonly ReplayValidationFrame[], select
     return max;
 }
 
+/** Flags missing replay event classes that are likely to undermine runtime replay. */
 export function getMissingEventClasses(parsedLog: ParsedAnalysisLog): ReplayEventClass[] {
     const coverage = parsedLog.fidelitySummary.coverage;
     const missing: ReplayEventClass[] = [];
@@ -135,6 +141,10 @@ export function getMissingEventClasses(parsedLog: ParsedAnalysisLog): ReplayEven
     return missing;
 }
 
+/**
+ * Builds a validation report even when runtime replay itself is unsupported.
+ * That keeps the reporting path stable and still surfaces useful drift information.
+ */
 export function validateOriginalReplayAgainstLogged(results: readonly EmulationResult[], frames: readonly ReplayFrame[]): ReplayValidationReport {
     const replayFrames = frames.map((frame, index) => ({
         time: frame.input.currentTime,
@@ -200,6 +210,10 @@ const IMPORT_FIDELITY_WARNING_BY_CODE = {
     partial_temp_coverage: { code: 'partial_temp_coverage', message: 'Temp basal replay coverage is partial and may affect fidelity.' },
 } as const satisfies Partial<Record<string, ReplayValidationWarning>>;
 
+/**
+ * Collapses per-frame validation into the summary shown by tests and UI.
+ * Original parity and emulated divergence are tracked separately on purpose.
+ */
 export function summarizeReplayValidation(frames: readonly ReplayValidationFrame[]): ReplayValidationSummary {
     const bgMean = { total: 0, count: 0 };
     const eventualBgMean = { total: 0, count: 0 };

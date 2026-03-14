@@ -1,5 +1,11 @@
 import type { AutoISFProfile, BasalRate, CurrentTemp, DetermineBasalResult, ReplayHistoryItem } from './types';
 
+type SeededCurrentTempContext = {
+    basalprofile?: BasalRate[];
+    currentBasal?: number;
+    targetTime?: number | Date;
+};
+
 function normalizeReplayTimestamp(deliverAt: Date | string, fallbackTime: Date): string {
     const parsedTime = new Date(deliverAt);
     if (Number.isNaN(parsedTime.getTime())) {
@@ -12,12 +18,46 @@ function normalizeReplayTimestamp(deliverAt: Date | string, fallbackTime: Date):
 // Basal replay needs the same schedule data the upstream history pipeline uses when
 // converting temp basals into insulin effect. Fall back to the current basal when a
 // full schedule is not present in the imported log.
-export function resolveBasalProfile(profile: AutoISFProfile): BasalRate[] {
+export function resolveBasalProfile(profile: AutoISFProfile, fallbackBasalProfile?: BasalRate[]): BasalRate[] {
     if (profile.basalprofile && profile.basalprofile.length > 0) {
         return profile.basalprofile;
     }
 
-    return [{ minutes: 0, rate: profile.current_basal }];
+    if (typeof profile.current_basal === 'number' && Number.isFinite(profile.current_basal)) {
+        return [{ minutes: 0, rate: profile.current_basal }];
+    }
+
+    if (fallbackBasalProfile && fallbackBasalProfile.length > 0) {
+        return fallbackBasalProfile;
+    }
+
+    return [{ minutes: 0, rate: 0 }];
+}
+
+export function resolveScheduledBasalAtTime(profile: AutoISFProfile, targetTime: number | Date, fallbackBasalProfile?: BasalRate[]): number {
+    const schedule = resolveBasalProfile(profile, fallbackBasalProfile);
+    const time = targetTime instanceof Date ? targetTime : new Date(targetTime);
+    const minutesOfDay = (time.getHours() * 60) + time.getMinutes();
+
+    let resolvedRate = schedule[0]?.rate ?? profile.current_basal;
+    for (const entry of schedule) {
+        if (entry.minutes > minutesOfDay) {
+            break;
+        }
+
+        resolvedRate = entry.rate;
+    }
+
+    return resolvedRate;
+}
+
+export function buildNeutralCurrentTemp(profile: AutoISFProfile, targetTime: number | Date, fallbackBasalProfile?: BasalRate[]): CurrentTemp {
+    return {
+        temp: 'absolute',
+        duration: 0,
+        rate: resolveScheduledBasalAtTime(profile, targetTime, fallbackBasalProfile),
+        minutesrunning: 0,
+    };
 }
 
 export function buildReplayHistory(result: DetermineBasalResult, fallbackTime: Date): ReplayHistoryItem[] {
@@ -97,21 +137,39 @@ export function appendReplayHistory(history: ReplayHistoryItem[], additions: Rep
     return mergeReplayHistory(history, additions);
 }
 
-export function canonicalizeSeededCurrentTemp(currentTemp: CurrentTemp | undefined): { currentTemp?: CurrentTemp; hasSafeAnchor: boolean } {
+function shouldRecomputeSeededNeutralTemp(currentTemp: CurrentTemp, context: SeededCurrentTempContext): boolean {
+    if (currentTemp.duration > 0) {
+        return false;
+    }
+
+    const hasScheduleContext = (context.basalprofile?.length ?? 0) > 0
+        || (typeof context.currentBasal === 'number' && Number.isFinite(context.currentBasal));
+
+    return hasScheduleContext && (!Number.isFinite(currentTemp.rate) || currentTemp.rate === 0);
+}
+
+export function canonicalizeSeededCurrentTemp(currentTemp: CurrentTemp | undefined, context: SeededCurrentTempContext = {}): { currentTemp?: CurrentTemp; hasSafeAnchor: boolean } {
     if (!currentTemp) {
         return { currentTemp: undefined, hasSafeAnchor: true };
     }
 
-    const normalized = {
+    const normalized: CurrentTemp = {
         temp: currentTemp.temp ?? 'absolute',
         duration: Math.max(0, currentTemp.duration ?? 0),
         rate: currentTemp.rate,
         minutesrunning: Math.max(0, currentTemp.minutesrunning ?? 0),
-    } satisfies CurrentTemp;
+    };
 
-    const hasSafeAnchor = normalized.duration <= 0 || normalized.minutesrunning > 0;
+    const resolvedCurrentTemp = shouldRecomputeSeededNeutralTemp(normalized, context)
+        ? buildNeutralCurrentTemp({
+            current_basal: context.currentBasal ?? context.basalprofile?.[0]?.rate ?? 0,
+            basalprofile: context.basalprofile,
+        } as AutoISFProfile, context.targetTime ?? new Date(0), context.basalprofile)
+        : normalized;
+
+    const hasSafeAnchor = resolvedCurrentTemp.duration <= 0 || resolvedCurrentTemp.minutesrunning > 0;
     return {
-        currentTemp: normalized,
+        currentTemp: resolvedCurrentTemp,
         hasSafeAnchor,
     };
 }

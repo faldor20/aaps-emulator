@@ -378,13 +378,17 @@ function normalizeReplaySeed(record: AnalysisReplaySeedRecord, line: number, ing
     const source = record.replaySeed.source ?? 'imported-replay-seed';
     const canonicalHistoryEvents = normalizeCanonicalReplayHistoryList(record.replaySeed.history ?? [], 'seed.history', record, line, ingestOrder, source, context);
     const canonicalHistory24Events = normalizeCanonicalReplayHistoryList(record.replaySeed.history24 ?? [], 'seed.history24', record, line, ingestOrder, source, context);
-    const normalizedCurrentTemp = canonicalizeSeededCurrentTemp(record.replaySeed.currentTemp);
+    const normalizedBasalProfile = record.replaySeed.basalprofile?.map(normalizeBasalRate);
+    const normalizedCurrentTemp = canonicalizeSeededCurrentTemp(record.replaySeed.currentTemp, {
+        basalprofile: normalizedBasalProfile,
+        targetTime: record.timestamp,
+    });
     return {
         canonicalHistoryEvents,
         canonicalHistory24Events,
         currentTemp: normalizedCurrentTemp.currentTemp,
         currentTempHasSafeAnchor: normalizedCurrentTemp.hasSafeAnchor,
-        basalprofile: record.replaySeed.basalprofile?.map(normalizeBasalRate),
+        basalprofile: normalizedBasalProfile,
         source,
     };
 }

@@ -7,6 +7,10 @@ import tempBasalLog from './fixtures/analysis-log.schema-v2.temp-basal.jsonl?raw
 import sampleAnalysisLog from './fixtures/analysis-log.sample.jsonl?raw';
 import { parseLog } from './readaapslog';
 
+function localTimestamp(hours: number, minutes: number): number {
+    return new Date(2024, 2, 9, hours, minutes, 0, 0).getTime();
+}
+
 describe('parseLog stage 1 replay import handling', () => {
     it('parses a fully seeded schema-v2 import as exact', () => {
         const parsed = parseLog(seededLog);
@@ -106,6 +110,26 @@ describe('parseLog stage 1 replay import handling', () => {
         expect(parsed.fidelitySummary.codes).toEqual(expect.arrayContaining(['missing_current_temp_anchor', 'partial_temp_coverage']));
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('seed_contract_invalid');
+    });
+
+    it('recomputes seeded neutral zero-rate currentTemp from the imported basal profile', () => {
+        const parsed = parseLog([
+            JSON.stringify({
+                schemaVersion: 2,
+                event: 'replay.seed',
+                timestamp: localTimestamp(6, 30),
+                replaySeed: {
+                    history: [{ _type: 'Bolus', amount: 0.5, timestamp: '2024-03-09T15:00:00.000Z', created_at: '2024-03-09T15:00:00.000Z' }],
+                    history24: [{ _type: 'Bolus', amount: 1.2, timestamp: '2024-03-09T09:00:00.000Z', created_at: '2024-03-09T09:00:00.000Z' }],
+                    currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                    basalprofile: [{ minutes: 0, rate: 0.9 }, { minutes: 360, rate: 1.2 }],
+                },
+            }),
+            sampleAnalysisLog,
+        ].join('\n'));
+
+        expect(parsed.replaySeed?.currentTemp).toEqual({ temp: 'absolute', duration: 0, rate: 1.2, minutesrunning: 0 });
+        expect(parsed.replaySeed?.diagnostics.currentTempHasSafeAnchor).toBe(true);
     });
 
     it('drops invalid timestamps with a downgrade instead of crashing', () => {

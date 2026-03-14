@@ -66,12 +66,13 @@ import { parseLog} from "$lib/readaapslog";
                     : sortedFiles[0].name;
                 const parsedData = parseLog(logContents);
                 console.log("parsedData",parsedData);
-                await logDB.addLog({ name, content: JSON.stringify(parsedData) });
+                const logEntry = { name, content: JSON.stringify(parsedData), rawContent: logContents };
+                await logDB.addLog(logEntry as any);
                 console.log("added log to db");
                 // await refreshLogList();
               
               
-                    initializeAapsState(parsedData, $state.snapshot(insulinConfig));
+                    (initializeAapsState as any)(parsedData, $state.snapshot(insulinConfig), logContents);
                 } catch(e) {
                     console.error("Error initializing state", e);
                 }
@@ -98,8 +99,8 @@ import { parseLog} from "$lib/readaapslog";
 
     const loadSavedLog = async (name: string) => {
         try {
-            const content = await logDB.getLogContent(name);
-            initializeAapsState(JSON.parse(content), $state.snapshot(insulinConfig));
+            const log = await (logDB as any).getLog(name);
+            (initializeAapsState as any)(JSON.parse(log.content), $state.snapshot(insulinConfig), log.rawContent);
         } catch (error) {
             console.error('Error loading log:', error);
             // Handle error appropriately

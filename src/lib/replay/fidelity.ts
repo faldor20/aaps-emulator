@@ -4,6 +4,11 @@ type ReplayFidelityInput = ReplayFidelityCoverage & {
     diagnostics: ReplayDiagnostic[];
 };
 
+/**
+ * Collapses import coverage and diagnostics into one user-facing replay fidelity label.
+ * Runtime support and fidelity are intentionally separate: a log can be replayable and
+ * still carry approximation warnings worth surfacing.
+ */
 export function classifyReplayFidelity(input: ReplayFidelityInput): ReplayFidelity {
     const reasons: string[] = [];
     const codes: ReplayFidelityCode[] = [];

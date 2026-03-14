@@ -4,9 +4,10 @@ import { GridComponent, TitleComponent, DatasetComponent, TooltipComponent, Data
 import { CanvasRenderer } from 'echarts/renderers'
 
 import type { BolusData, ChartData, EmulationResult } from './types.ts';
+import { parseAutoISFFactors } from './aaps/autoisfFactors';
 import type { ECMouseEvent } from './charts/events.ts';
 import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
-import { activePredictionComparison, overriddenStep, results, steps } from './mainState';
+import { activePredictionComparison, bgDisplayMax, overriddenStep, results, steps } from './mainState';
 import * as prediction from './charting/prediction';
 // now with tree-shaking
 use([GraphicComponent, GridComponent, CanvasRenderer, TitleComponent, LineChart, DatasetComponent, TooltipComponent, DataZoomComponent, AxisPointerComponent, LegendComponent, ScatterChart, MarkPointComponent])
@@ -149,6 +150,22 @@ export function main_chart(chartData: ChartData) {
 
         setAdjustedSmbs(chart,results);
     });
+
+    bgDisplayMax.listen((maxOverride) => {
+        let yMax: number | undefined;
+        if (maxOverride !== null) {
+            yMax = maxOverride;
+        } else {
+            // Recompute auto max from latest data
+            let datMax = 0;
+            latestResults.forEach(v => {
+                datMax = Math.max(datMax, v.og.bg, v.og.eventualBG, v.emulated?.bg ?? 0, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
+            });
+            yMax = datMax * 1.3;
+        }
+        chart.setOption({ yAxis: [{ max: yMax }] });
+    });
+
     return {
         options: options_ret,
         
@@ -164,29 +181,70 @@ export function main_chart(chartData: ChartData) {
 
 
 export function resultDataSource(results: readonly EmulationResult[]): DatasetOption {
-    chartResultData = results.map((r) => ({
-        time: r.og.currentTime.toISOString(),
-        bg: r.og.bg,
-        emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
-        og_basal: r.og.effectiveBasalRate,
-        emulated_basal: r.emulated?.effectiveBasalRate,
-        iob: r.og.insulin.iob,
-        emulated_iob: r.emulated?.insulin.iob,
-        og_activity: r.og.insulin.activity,
-        emulated_activity: r.emulated?.insulin.activity,
-        activity_delta: r.derived?.activityDelta,
-        target: r.og.targetBG,
-        eventualBG: r.og.eventualBG,
-        emulated_eventualBG: r.emulated?.eventualBG,
-        bg_offset: r.derived?.bgOffset,
-    }));
+    chartResultData = results.map((r) => {
+        const ogFactors = parseAutoISFFactors(r.og.autoISF_msg ?? '');
+        const emFactors = r.emulated ? parseAutoISFFactors(r.emulated.autoISF_msg ?? '') : undefined;
+        return {
+            time: r.og.currentTime.toISOString(),
+            bg: r.og.bg,
+            emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
+            og_basal: r.og.effectiveBasalRate,
+            emulated_basal: r.emulated?.effectiveBasalRate,
+            iob: r.og.insulin.iob,
+            emulated_iob: r.emulated?.insulin.iob,
+            og_activity: r.og.insulin.activity,
+            emulated_activity: r.emulated?.insulin.activity,
+            activity_delta: r.derived?.activityDelta,
+            target: r.og.targetBG,
+            eventualBG: r.og.eventualBG,
+            emulated_eventualBG: r.emulated?.eventualBG,
+            bg_offset: r.derived?.bgOffset,
+            og_variable_sens: r.og.variable_sens,
+            emulated_variable_sens: r.emulated?.variable_sens,
+            og_acce_ISF: ogFactors.acce_ISF,
+            og_bg_ISF: ogFactors.bg_ISF,
+            og_pp_ISF: ogFactors.pp_ISF,
+            og_dura_ISF: ogFactors.dura_ISF,
+            og_final_ISF: ogFactors.final_ISF,
+            em_acce_ISF: emFactors?.acce_ISF,
+            em_bg_ISF: emFactors?.bg_ISF,
+            em_pp_ISF: emFactors?.pp_ISF,
+            em_dura_ISF: emFactors?.dura_ISF,
+            em_final_ISF: emFactors?.final_ISF,
+        };
+    });
 
     return {
-
-        dimensions: ['time', { name: 'bg', type: 'number' }, { name: 'emulated_bg', type: 'number' }, { name: 'og_basal', type: 'number' }, { name: 'emulated_basal', type: 'number' }, { name: 'iob', type: 'number' }, { name: 'emulated_iob', type: 'number' }, { name: 'og_activity', type: 'number' }, { name: 'emulated_activity', type: 'number' }, { name: 'activity_delta', type: 'number' },{ name: 'target', type: 'number' }, { name: 'eventualBG', type: 'number' }, { name: 'emulated_eventualBG', type: 'number' }, { name: 'bg_offset', type: 'number' }],
+        dimensions: [
+            'time',
+            { name: 'bg', type: 'number' },
+            { name: 'emulated_bg', type: 'number' },
+            { name: 'og_basal', type: 'number' },
+            { name: 'emulated_basal', type: 'number' },
+            { name: 'iob', type: 'number' },
+            { name: 'emulated_iob', type: 'number' },
+            { name: 'og_activity', type: 'number' },
+            { name: 'emulated_activity', type: 'number' },
+            { name: 'activity_delta', type: 'number' },
+            { name: 'target', type: 'number' },
+            { name: 'eventualBG', type: 'number' },
+            { name: 'emulated_eventualBG', type: 'number' },
+            { name: 'bg_offset', type: 'number' },
+            { name: 'og_variable_sens', type: 'number' },
+            { name: 'emulated_variable_sens', type: 'number' },
+            { name: 'og_acce_ISF', type: 'number' },
+            { name: 'og_bg_ISF', type: 'number' },
+            { name: 'og_pp_ISF', type: 'number' },
+            { name: 'og_dura_ISF', type: 'number' },
+            { name: 'og_final_ISF', type: 'number' },
+            { name: 'em_acce_ISF', type: 'number' },
+            { name: 'em_bg_ISF', type: 'number' },
+            { name: 'em_pp_ISF', type: 'number' },
+            { name: 'em_dura_ISF', type: 'number' },
+            { name: 'em_final_ISF', type: 'number' },
+        ],
         source: chartResultData,
         id: "result-data",
-
     };
 }
 let drag_position = { time: 0, bg: 0 };
@@ -212,6 +270,8 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
             v.emulated?.effectiveBasalRate ?? 0,
         );
     } );
+
+    const bgYMax = bgDisplayMax.get() ?? max_bg * 1.3;
 
     if (typeof window !== 'undefined') {
         chart.on('finished', () => window.dispatchEvent(new Event('echarts.finished')));
@@ -293,7 +353,7 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
             type: 'value',
             name: bg_units,
             min: 0,
-            max: max_bg*1.3,
+            max: bgYMax,
 
             position: 'left',
             axisLabel: {

@@ -444,6 +444,11 @@ Semantics:
 - `minutesrunning` = elapsed minutes at `T0`
 - `rate` = active absolute rate at `T0`
 
+Neutral-temp rule:
+
+- if no temp basal is active at `T0`, `insulin.currentTemp.duration` must be `0` and `rate` should equal the scheduled/profile basal active at `T0`, not `0`
+- if an imported seed still carries a duration-0 neutral temp with `rate: 0`, the importer/runtime must canonicalize it back to the scheduled/profile basal before replay uses it
+
 ## Glucose seed
 
 Replay eventually needs more than the one current glucose value.

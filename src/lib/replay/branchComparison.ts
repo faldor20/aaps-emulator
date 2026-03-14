@@ -29,6 +29,10 @@ function compareField(
     }
 }
 
+/**
+ * Compares one replayed determine-basal output to the logged result using the narrow
+ * tolerances required for exact-parity assertions.
+ */
 export function compareLoggedAndReplayed(logged: LoggedDetermineBasalOutcome | undefined, replayed: DetermineBasalResult): BranchValidation {
     if (!logged) {
         return {

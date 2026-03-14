@@ -409,9 +409,9 @@ describe('prediction selection updates', () => {
         expect(selection.activeTimestamp).toBe(firstRow.og.currentTime.getTime());
 
         applyPredictionSelectionClick(stub.chart as never, selection, [firstRow, secondRow], {
-            componentType: 'markPoint',
-            data: { coord: [secondRow.og.currentTime.toISOString(), 200] as [string, number] },
-            value: undefined,
+            componentType: 'series',
+            value: { time: secondRow.og.currentTime.toISOString() },
+            data: undefined,
         });
         expect(selection.activeTimestamp).toBe(secondRow.og.currentTime.getTime());
         expect(stub.getOption().dataset.some((item) => `${(item as { id?: string }).id}`.includes('1709942400000'))).toBe(false);

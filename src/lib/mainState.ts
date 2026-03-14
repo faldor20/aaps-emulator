@@ -13,11 +13,14 @@ import { buildReplayValidationReport } from './replay/validation';
 import { isMmolUnits } from './units';
 
 export const importedLog = atom<boolean>(false);
+/** User-overridden BG Y-axis max (mg/dL). null = auto (130% of data max). */
+export const bgDisplayMax = atom<number | null>(null);
 export const profileOverrideConfig = atom<OverrideProfile | undefined>(undefined);
 export const overriddenStep = atom<DetermineBasalData | undefined>(undefined);
 export const steps = atom<DetermineBasalData[]>([]);
 export const bolusData = atom<BolusData[]>([]);
 export const parsedLog = atom<ParsedAnalysisLog | undefined>(undefined);
+export const originalLogContent = atom<string | undefined>(undefined);
 export const is_mg_dl = atom(true);
 export const insulinConfig = atom<InsulinConfig>({
     dia:9,
@@ -59,10 +62,10 @@ export const replayValidationSummary: ReadableAtom<ReplayValidationReport | unde
 
 
 
-export function initializeAapsState(log: ParsedAnalysisLog, insulinConf: InsulinConfig) {
-
+export function initializeAapsState(log: ParsedAnalysisLog, insulinConf: InsulinConfig, rawContent?: string) {
     importedLog.set(true);
     parsedLog.set(log);
+    originalLogContent.set(rawContent);
     steps.set(log.steps);
     bolusData.set(log.bolusData);
     overriddenStep.set(undefined);

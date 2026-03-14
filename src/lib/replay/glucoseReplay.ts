@@ -20,6 +20,7 @@ type BgProjection = {
     originalBg: number;
 };
 
+/** Uses the same BGI relationship determine-basal reasons about when projecting BG. */
 export function calculateBgi(activity: number, sensitivity: number): number {
     return -activity * sensitivity * 5;
 }
@@ -28,6 +29,10 @@ export function buildBgReplayStep(step: BgReplayStep): BgReplayStep {
     return step;
 }
 
+/**
+ * Seeds replay from the first observed glucose point so both branches start from the
+ * same measured BG before any projected divergence is introduced.
+ */
 export function seedBranchGlucoseState(glucoseStatus: GlucoseStatus, mode: BranchGlucoseReplayMode = DEFAULT_REPLAY_MODE): BranchGlucoseState {
     return {
         samples: [{ time: glucoseStatus.date, bg: glucoseStatus.glucose }],
@@ -49,6 +54,10 @@ export function seedBranchGlucoseState(glucoseStatus: GlucoseStatus, mode: Branc
     };
 }
 
+/**
+ * Projects emulated BG forward using the observed BG move plus the accumulated BGI
+ * difference between branches.
+ */
 export function projectBgReplay(state: BranchGlucoseState, projection: BgProjection): BranchGlucoseState {
     const previousPoint = state.latest;
     if (!previousPoint) {
@@ -91,6 +100,10 @@ export function projectBgReplay(state: BranchGlucoseState, projection: BgProject
     );
 }
 
+/**
+ * Updates the branch-local BGI delta after one frame so later projections can carry the
+ * insulin-effect difference forward.
+ */
 export function advanceBgReplay(state: BranchGlucoseState, step: BgReplayStep): BranchGlucoseState {
     const projected = projectBgReplay(state, {
         time: step.time,
@@ -116,6 +129,7 @@ export function advanceBgReplay(state: BranchGlucoseState, step: BgReplayStep): 
     };
 }
 
+/** Re-derives glucoseStatus fields from replayed glucose history. */
 export function deriveReplayGlucoseStatus(state: BranchGlucoseState, baseline: GlucoseStatus, targetBg: number, time: number): BranchGlucoseState {
     const derivation = deriveGlucoseStatusFromSamples(
         {
@@ -134,6 +148,7 @@ export function deriveReplayGlucoseStatus(state: BranchGlucoseState, baseline: G
     };
 }
 
+/** Convenience helper for tests and isolated glucose-replay experiments. */
 export function integrateBgReplay(steps: readonly BgReplayStep[]): BranchGlucoseState {
     if (steps.length === 0) {
         return {
@@ -174,6 +189,7 @@ export function integrateBgReplay(steps: readonly BgReplayStep[]): BranchGlucose
     return state;
 }
 
+/** Overlays replay-derived glucose fields onto the logged glucoseStatus shape. */
 export function applyBgReplayToGlucoseStatus(glucoseStatus: GlucoseStatus, glucoseState: BranchGlucoseState, targetBg: number): GlucoseStatus {
     if (!glucoseState.lastDerivation) {
         return glucoseStatus;
@@ -193,6 +209,7 @@ export function applyBgReplayToGlucoseStatus(glucoseStatus: GlucoseStatus, gluco
     };
 }
 
+/** Keeps the original branch anchored to observed glucose from the imported log. */
 export function updateOriginalGlucoseState(state: BranchGlucoseState, glucoseStatus: GlucoseStatus, targetBg: number): BranchGlucoseState {
     const nextState = appendGlucoseSample(
         {

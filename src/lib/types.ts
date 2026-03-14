@@ -151,6 +151,14 @@ export type AutoSensData = {
     ratio: number;
 }
 
+export type AutoISFFactors = {
+    acce_ISF: number;
+    bg_ISF: number;
+    pp_ISF: number;
+    dura_ISF: number;
+    final_ISF: number;
+}
+
 export type DetermineBasalResult = {
     temp: string;
     bg: number;
@@ -166,6 +174,7 @@ export type DetermineBasalResult = {
     IOB: number;
     reason: string;
     autoISF_msg: string;
+    autoISF_factors?: AutoISFFactors;
     units?: number;
     rate?: number;
     duration?: number;

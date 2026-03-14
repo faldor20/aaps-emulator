@@ -7,6 +7,7 @@ import type {
     ReplayRuntimeUnsupportedReasonCode,
 } from '../types';
 
+/** Adds a runtime-support failure once while preserving the first wording used. */
 function pushReason(
     reasons: ReplayRuntimeUnsupportedReason[],
     code: ReplayRuntimeUnsupportedReasonCode,
@@ -19,6 +20,10 @@ function pushReason(
     reasons.push({ code, message });
 }
 
+/**
+ * Rejects logs where the replay seed and top-level events disagree about insulin
+ * history at the same timestamp. Runtime replay needs one deterministic treatment story.
+ */
 function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[]): boolean {
     const seedEvents = events.filter((event) => event.bucket !== 'top_level' && event.includedInMergedHistory);
     const topLevelEvents = events.filter((event) => event.bucket === 'top_level' && event.includedInMergedHistory);
@@ -44,6 +49,7 @@ function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[]): boolean 
     return false;
 }
 
+/** Narrows the parsed replay seed to the subset the runtime branch runner requires. */
 function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | undefined {
     const replaySeed = parsedLog.replaySeed;
     if (!replaySeed?.currentTemp || !replaySeed.basalprofile?.length) {
@@ -59,6 +65,11 @@ function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | und
     };
 }
 
+/**
+ * Determines whether a parsed log is safe for exact runtime replay.
+ * Unsupported logs can still feed validation reporting, but only supported logs get
+ * the seed + timeline contract that the branch runner trusts.
+ */
 export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): ReplayRuntimeContractResult {
     const reasons: ReplayRuntimeUnsupportedReason[] = [];
     const replaySeed = parsedLog.replaySeed;

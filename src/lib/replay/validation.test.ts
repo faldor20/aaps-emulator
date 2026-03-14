@@ -281,7 +281,7 @@ describe('replay validation reporting', () => {
         expect(report.summary.maxAbsIobDelta).toBeLessThanOrEqual(0.05);
     });
 
-    it('keeps emulated BG and IOB aligned with the original when settings are unchanged', () => {
+    it('keeps emulated BG, IOB, and effective basal rate aligned with the original when settings are unchanged', () => {
         const parsed = parseLog(exactSupportedRealLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
         const report = buildReplayValidationReport(parsed, results);
@@ -293,6 +293,7 @@ describe('replay validation reporting', () => {
             expect(result.emulated).toBeDefined();
             expect(result.emulated?.bg).toBeCloseTo(result.og.bg, 6);
             expect(result.emulated?.insulin.iob).toBeCloseTo(result.og.insulin.iob, 6);
+            expect(result.emulated?.effectiveBasalRate).toBeCloseTo(result.og.effectiveBasalRate ?? 0, 6);
         });
     });
 
@@ -353,8 +354,7 @@ describe('replay validation reporting', () => {
             return loggedHasTempCommand || emulatedHasTempCommand ? [index] : [];
         });
 
-        // Intentional Phase A known-red coverage: current replay-core still has a temp basal parity bug.
-        // Keep this failing regression explicit so Phase B has a locked acceptance target.
+        // Keep explicit coverage for temp-basal command parity so replay regressions stay visible.
         expect(tempCommandFrames.length).toBeGreaterThan(0);
 
         tempCommandFrames.forEach((index) => {
@@ -389,7 +389,7 @@ describe('replay validation reporting', () => {
         });
     });
 
-    it('provisionally keeps unchanged exact replay aligned on non-SMB frames while direct fixed non-loop diagnostics are unavailable', () => {
+    it('keeps unchanged exact replay aligned on non-SMB frames', () => {
         const { parsed, results } = runUnchangedExactReplay();
 
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
@@ -401,10 +401,6 @@ describe('replay validation reporting', () => {
         expect(results.every((result) => result.diagnostics?.originalState.fixedNonLoopEventApplicationCount === 0)).toBe(true);
         expect(results.every((result) => result.diagnostics?.emulatedState.fixedNonLoopEventApplicationCount === 0)).toBe(true);
 
-        // Provisional Phase A coverage only: fixed non-loop events are not yet surfaced directly in
-        // replay diagnostics or event classes for branch-level assertions. This locks the narrowest
-        // indirect signal available today: on frames without logged SMB output, both branches still
-        // stay aligned on derived state and determine-basal outputs.
         const nonSmbFrames = parsed.frames.flatMap((frame, index) => {
             const hasLoggedSmb = (frame.loggedResult?.units ?? 0) > 0;
             return !hasLoggedSmb ? [index] : [];
@@ -418,6 +414,7 @@ describe('replay validation reporting', () => {
             expect(Math.abs((result.emulated?.bg ?? 0) - result.og.bg)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.bg);
             expect(Math.abs((result.emulated?.insulin.iob ?? 0) - result.og.insulin.iob)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.iob);
             expect(Math.abs((result.emulated?.eventualBG ?? 0) - result.og.eventualBG)).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.eventualBG);
+            expect(Math.abs((result.emulated?.effectiveBasalRate ?? 0) - (result.og.effectiveBasalRate ?? 0))).toBeLessThanOrEqual(BRANCH_VALIDATION_TOLERANCES.rate);
         });
     });
 

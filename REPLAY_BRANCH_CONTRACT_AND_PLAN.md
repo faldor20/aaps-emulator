@@ -235,6 +235,7 @@ For every frame after the split:
 - emulated IOB must match original/logged IOB within tolerance
 - emulated treatment history must not include duplicate future events sourced from the logged timeline
 - effective active temp state must match original/logged state within tolerance
+- if no temp basal is active, each branch must independently recompute neutral `currentTemp` from its own active profile schedule at that frame timestamp rather than reusing seed-era mutable temp state or defaulting to `rate: 0`
 
 ### Invariants for changed-settings replay
 

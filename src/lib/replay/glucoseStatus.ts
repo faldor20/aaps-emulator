@@ -131,6 +131,11 @@ export function deriveDuraIsfFields(samples: readonly GlucoseSample[], targetBg:
     };
 }
 
+/**
+ * Derives the subset of glucoseStatus fields replay cares about from a glucose history.
+ * The goal is to reconstruct determine-basal inputs, not to perfectly emulate every
+ * upstream CGM-specific field.
+ */
 export function deriveGlucoseStatusFromSamples(
     sensorMeta: Pick<GlucoseStatus, 'noise' | 'useFSL1minuteRaw'>,
     samples: readonly GlucoseSample[],

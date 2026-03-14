@@ -1,6 +1,7 @@
 interface LogEntry {
     name: string;
     content: string;
+    rawContent?: string;
 }
 
 interface LogMetadata {
@@ -11,7 +12,7 @@ class LogDatabase {
     private db: IDBDatabase | null = null;
     private dbName = 'logsDB';
     private storeName = 'logs';
-    private version = 1;
+    private version = 2;
     private maxLogs = 20;
 
     async initialize(): Promise<void> {
@@ -27,6 +28,8 @@ class LogDatabase {
                 this.db = (event.target as IDBOpenDBRequest).result;
                 if (!this.db.objectStoreNames.contains(this.storeName)) {
                     this.db.createObjectStore(this.storeName, { keyPath: 'name' });
+                } else if (event.oldVersion < 2) {
+                    // Version 2 adds rawContent field, no schema change needed for indexedDB but good to note
                 }
             };
 
@@ -53,7 +56,7 @@ class LogDatabase {
         });
     }
 
-    async getLogContent(name: string): Promise<string> {
+    async getLog(name: string): Promise<LogEntry> {
         if (!this.db) throw new Error('Database not initialized');
 
         return new Promise((resolve, reject) => {
@@ -63,13 +66,18 @@ class LogDatabase {
 
             request.onsuccess = () => {
                 if (request.result) {
-                    resolve(request.result.content);
+                    resolve(request.result);
                 } else {
                     reject(new Error('Log not found'));
                 }
             };
-            request.onerror = () => reject({error:request.error,msg:"Error getting log content"});
+            request.onerror = () => reject({error:request.error,msg:"Error getting log"});
         });
+    }
+
+    async getLogContent(name: string): Promise<string> {
+        const log = await this.getLog(name);
+        return log.content;
     }
 
     async addLog(log: LogEntry): Promise<void> {
