@@ -535,7 +535,7 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('continuity_conflict');
     });
 
-    it('downgrades bootstrap seeds with active extended bolus state conservatively', () => {
+        it('converts active extended bolus state to history entry rather than blocking runtime replay', () => {
         const frameInput = parseLog(determineOnlyLog).frames[0].input;
         const parsed = parseLog(stringifyRecords(
             {
@@ -589,8 +589,9 @@ describe('parseLog v3-only import handling', () => {
 
         expect(parsed.bootstrapSeed?.payload.insulin.activeExtendedBolus).toBeDefined();
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
-        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('unsupported_seed_active_extended_bolus');
-        expect(parsed.replayRuntime.unsupportedReasons.some((reason) => reason.message.includes('bootstrap active-extended-bolus state'))).toBe(true);
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('unsupported_seed_active_extended_bolus');
+        // Active extended bolus is now converted to a history entry; runtime may fail for other reasons (e.g. missing loop events)
+        expect(parsed.replayRuntime.unsupportedReasons.length).toBeGreaterThan(0);
     });
 
     it('normalizes legacy saved logs with only rawContent into one source', () => {

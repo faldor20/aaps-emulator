@@ -1,12 +1,27 @@
 import type {
     ParsedAnalysisLog,
+    ReplayActiveExtendedBolusV3,
     ReplayCanonicalEvent,
+    ReplayInsulinHistoryExtendedBolusEntryV3,
     ReplayRuntimeSupportedLoopEvent,
     ReplayRuntimeContractResult,
     ReplayRuntimeSeed,
     ReplayRuntimeUnsupportedReason,
     ReplayRuntimeUnsupportedReasonCode,
 } from '../types';
+
+function activeExtendedBolusToHistoryEntry(
+    activeExtendedBolus: ReplayActiveExtendedBolusV3,
+): ReplayInsulinHistoryExtendedBolusEntryV3 {
+    return {
+        kind: 'extended_bolus',
+        entityId: activeExtendedBolus.entityId,
+        timestamp: new Date(activeExtendedBolus.startTime).toISOString(),
+        amount: activeExtendedBolus.amount,
+        duration: activeExtendedBolus.duration,
+        isEmulatingTempBasal: activeExtendedBolus.isEmulatingTempBasal,
+    };
+}
 
 /** Adds a runtime-support failure once while preserving the first wording used. */
 function pushReason(
@@ -57,13 +72,22 @@ function buildRuntimeSeed(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | und
     if (!replaySeed?.currentTemp || !replaySeed.basalprofile?.length || !bootstrapSeed) {
         return undefined;
     }
-    if (bootstrapSeed.payload.insulin.activeExtendedBolus) {
-        return undefined;
-    }
+
+    const activeExtendedBolus = bootstrapSeed.payload.insulin.activeExtendedBolus;
+    const activeExtendedBolusEntry = activeExtendedBolus
+        ? activeExtendedBolusToHistoryEntry(activeExtendedBolus)
+        : undefined;
+
+    const history = activeExtendedBolusEntry
+        ? [activeExtendedBolusEntry, ...replaySeed.history]
+        : replaySeed.history;
+    const history24 = activeExtendedBolusEntry
+        ? [activeExtendedBolusEntry, ...replaySeed.history24]
+        : replaySeed.history24;
 
     return {
-        history: replaySeed.history,
-        history24: replaySeed.history24,
+        history,
+        history24,
         currentTemp: replaySeed.currentTemp,
         basalprofile: replaySeed.basalprofile,
         profile: bootstrapSeed.payload.profile,
@@ -129,13 +153,6 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
     }
     if (!parsedLog.bootstrapSeed?.payload.runningMode) {
         pushReason(reasons, 'missing_seed_running_mode', 'Replay seed running mode is required for runtime replay.');
-    }
-    if (parsedLog.bootstrapSeed?.payload.insulin.activeExtendedBolus) {
-        pushReason(
-            reasons,
-            'unsupported_seed_active_extended_bolus',
-            'Replay bootstrap seed contains an active extended bolus, but runtime replay cannot represent bootstrap active-extended-bolus state exactly.',
-        );
     }
     if (unsupportedLoopEvents.length > 0) {
         pushReason(reasons, 'unsupported_v3_event_family', 'Imported v3 loop event families exceed the current runtime implementation; exact replay does not yet support every loop stream.');

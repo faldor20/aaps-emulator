@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildNeutralCurrentTemp, canonicalizeSeededCurrentTemp, mergeReplayHistorySorted, resolveCurrentTempFromHistory, resolveScheduledBasalAtTime } from './replayHistory';
-import type { ReplayHistoryItem } from './types';
+import { buildNeutralCurrentTemp, canonicalizeSeededCurrentTemp, getReplayHistoryItemDedupeKey, mergeReplayHistorySorted, resolveCurrentTempFromHistory, resolveScheduledBasalAtTime } from './replayHistory';
+import type { ReplayHistoryItem, ReplayInsulinHistoryExtendedBolusEntryV3 } from './types';
 
 function localTimestamp(hours: number, minutes: number): number {
     return new Date(2024, 2, 9, hours, minutes, 0, 0).getTime();
@@ -122,5 +122,45 @@ describe('replayHistory stage 1 helpers', () => {
             rate: 1.1,
             minutesrunning: 10,
         });
+    });
+
+    it('resolveCurrentTempFromHistory ignores extended bolus entries', () => {
+        const history: ReplayHistoryItem[] = [
+            {
+                kind: 'extended_bolus',
+                timestamp: '2024-03-09T06:05:00.000Z',
+                amount: 2.0,
+                duration: 60,
+            } satisfies ReplayInsulinHistoryExtendedBolusEntryV3,
+            { eventType: 'Temp Basal', rate: 1.1, duration: 30, timestamp: '2024-03-09T06:00:00.000Z' },
+        ];
+
+        expect(resolveCurrentTempFromHistory(history, { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 }, Date.parse('2024-03-09T06:10:00.000Z'))).toEqual({
+            temp: 'absolute',
+            duration: 20,
+            rate: 1.1,
+            minutesrunning: 10,
+        });
+    });
+
+    it('getReplayHistoryItemDedupeKey returns a stable key for extended bolus', () => {
+        const extBolus: ReplayHistoryItem = {
+            kind: 'extended_bolus',
+            timestamp: '2024-03-09T06:00:00.000Z',
+            amount: 2.0,
+            duration: 60,
+        } satisfies ReplayInsulinHistoryExtendedBolusEntryV3;
+
+        const key = getReplayHistoryItemDedupeKey(extBolus);
+        expect(key).toBe('extended_bolus|2024-03-09T06:00:00.000Z|2|60');
+
+        // Same values = same key (deduplication works)
+        const duplicate: ReplayHistoryItem = {
+            kind: 'extended_bolus',
+            timestamp: '2024-03-09T06:00:00.000Z',
+            amount: 2.0,
+            duration: 60,
+        } satisfies ReplayInsulinHistoryExtendedBolusEntryV3;
+        expect(getReplayHistoryItemDedupeKey(duplicate)).toBe(key);
     });
 });

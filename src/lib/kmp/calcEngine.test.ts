@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { calculateCanonicalReplayIob } from './calcEngine';
-import type { AutoSensData, ReplayHistoryItem } from '../types';
+import type { AutoSensData, ReplayHistoryItem, ReplayInsulinHistoryExtendedBolusEntryV3 } from '../types';
 
 const now = new Date('2024-03-09T06:15:00Z');
 
@@ -134,6 +134,51 @@ describe('kmp replay iob', () => {
 
         expect(zeroFallback[0].basaliob).toBeCloseTo(explicitFallback[0].basaliob);
         expect(zeroFallback[0].iobWithZeroTemp?.basaliob).toBeCloseTo(explicitFallback[0].iobWithZeroTemp?.basaliob ?? 0);
+    });
+
+    it('extended bolus history item contributes IOB to canonical replay', () => {
+        const extendedBolusHistory: ReplayHistoryItem[] = [
+            {
+                kind: 'extended_bolus',
+                timestamp: '2024-03-09T05:15:00.000Z',
+                amount: 2.0,
+                duration: 60,
+            } satisfies ReplayInsulinHistoryExtendedBolusEntryV3,
+        ];
+
+        const withExtendedBolus = calculateCanonicalReplayIob(now, baseProfile, extendedBolusHistory, { ratio: 1 }, false);
+        const withoutHistory = calculateCanonicalReplayIob(now, baseProfile, [], { ratio: 1 }, false);
+
+        // An extended bolus delivered 1h ago with 2U should contribute non-trivial IOB
+        expect(withExtendedBolus[0].iob).toBeGreaterThan(withoutHistory[0].iob);
+    });
+
+    it('extended bolus emulating temp basal sets pumpFakingTempsByExtendedBoluses on the kotlin engine', () => {
+        const emulatingHistory: ReplayHistoryItem[] = [
+            {
+                kind: 'extended_bolus',
+                timestamp: '2024-03-09T05:45:00.000Z',
+                amount: 1.0,
+                duration: 30,
+                isEmulatingTempBasal: true,
+            } satisfies ReplayInsulinHistoryExtendedBolusEntryV3,
+        ];
+        const nonEmulatingHistory: ReplayHistoryItem[] = [
+            {
+                kind: 'extended_bolus',
+                timestamp: '2024-03-09T05:45:00.000Z',
+                amount: 1.0,
+                duration: 30,
+                isEmulatingTempBasal: false,
+            } satisfies ReplayInsulinHistoryExtendedBolusEntryV3,
+        ];
+
+        const emulating = calculateCanonicalReplayIob(now, baseProfile, emulatingHistory, { ratio: 1 }, false);
+        const nonEmulating = calculateCanonicalReplayIob(now, baseProfile, nonEmulatingHistory, { ratio: 1 }, false);
+
+        // When isEmulatingTempBasal=true, the engine uses temp-basal-like IOB calculation
+        // which distributes the dose across the duration, leading to different basaliob
+        expect(emulating[0].basaliob).not.toBeCloseTo(nonEmulating[0].basaliob, 3);
     });
 
     it('applies low temp target lowering sensitivity semantics for replay iob', () => {

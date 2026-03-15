@@ -4,7 +4,7 @@ import seededLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import determineOnlyLog from '../fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
 import v3FoundationLog from '../fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import { parseLog } from '../readaapslog';
-import type { ReplayFrame, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
+import type { ReplayFrame, ReplayFixedNonLoopEventEntry, ReplayEventProvenance, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
 import { buildCanonicalReplayTimeline } from './timeline';
 import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
 
@@ -435,6 +435,78 @@ describe('branch runner', () => {
         );
 
         expect(advancedAgain.glucoseEventApplicationCount).toBe(advanced.glucoseEventApplicationCount);
+    });
+
+    function buildRunningModeEntry(time: number, mode: string): ReplayFixedNonLoopEventEntry {
+        const provenance: ReplayEventProvenance = {
+            source: 'system.running_mode',
+            rawEvent: '{}',
+            schemaVersion: 3,
+            line: 1,
+            ingestOrder: 0,
+            sourceName: 'test',
+            sourceOrder: 0,
+        };
+
+        return {
+            kind: 'fixed_non_loop_event',
+            time,
+            ingestOrder: 0,
+            source: 'system.running_mode',
+            orderKey: `running_mode|${time}|0`,
+            payload: {
+                family: 'fixed' as const,
+                kind: 'running_mode' as const,
+                startTime: time,
+                duration: 60,
+                mode,
+                lifecycle: 'active' as const,
+                entityId: `mode-${time}`,
+                timestamp: time,
+                timestampIso: new Date(time).toISOString(),
+                provenance,
+            },
+        };
+    }
+
+    it('blocks microBolusAllowed when a SUSPENDED running mode event is applied via timeline', () => {
+        const frameTime = localTimestamp(8, 5);
+        const suspendTime = localTimestamp(8, 0);
+        const frame = buildFrame(frameTime, 0.95);
+        frame.input.microBolusAllowed = true;
+
+        const state = createInitialBranchState(buildSeed());
+        const advanced = advanceBranchStateToTime(
+            state,
+            { ...emptyTimeline(), fixedNonLoopEntries: [buildRunningModeEntry(suspendTime, 'SUSPENDED_BY_USER')] },
+            frameTime,
+            frame.input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+
+        const step = deriveBranchStepInput(frame, advanced, insulinConfig, 'original');
+        expect(step.microBolusAllowed).toBe(false);
+    });
+
+    it('blocks microBolusAllowed when running mode is DISCONNECTED_PUMP via timeline', () => {
+        const frameTime = localTimestamp(8, 5);
+        const disconnectTime = localTimestamp(8, 0);
+        const frame = buildFrame(frameTime, 0.95);
+        frame.input.microBolusAllowed = true;
+
+        const state = createInitialBranchState(buildSeed());
+        const advanced = advanceBranchStateToTime(
+            state,
+            { ...emptyTimeline(), fixedNonLoopEntries: [buildRunningModeEntry(disconnectTime, 'DISCONNECTED_PUMP')] },
+            frameTime,
+            frame.input.profile,
+            'original',
+            { level: 'exact', reasons: [], codes: [] },
+        );
+
+        const step = deriveBranchStepInput(frame, advanced, insulinConfig, 'original');
+        expect(step.microBolusAllowed).toBe(false);
     });
 
     it('deep-clones branch state at split boundaries', () => {

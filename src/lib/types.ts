@@ -306,6 +306,7 @@ export type ReplayInsulinHistoryExtendedBolusEntryV3 = {
     entityId?: string;
     timestamp: string;
     amount: number;
+    /** Duration in minutes. The Kotlin engine expects milliseconds; conversion is applied in calcEngine. */
     duration: number;
     isEmulatingTempBasal?: boolean;
 }
@@ -318,7 +319,9 @@ export type ReplayInsulinHistoryEntryV3 =
 export type ReplayActiveExtendedBolusV3 = {
     entityId?: string;
     startTime: number;
+    /** Duration in minutes. */
     duration: number;
+    /** Remaining duration in minutes. */
     remainingDuration: number;
     amount: number;
     deliveredSoFar?: number;
@@ -656,7 +659,6 @@ export type ReplayRuntimeUnsupportedReasonCode =
     | 'seed_contract_invalid'
     | 'unsupported_v3_event_family'
     | 'missing_required_v3_event_stream'
-    | 'unsupported_seed_active_extended_bolus'
     | 'insufficient_v3_coverage';
 
 export type ReplayRuntimeUnsupportedReason = {
@@ -904,7 +906,7 @@ export type ReplayTempBasalTreatment = {
     timestamp: string;
 }
 
-export type ReplayHistoryItem = ReplayBolusTreatment | ReplayTempBasalTreatment;
+export type ReplayHistoryItem = ReplayBolusTreatment | ReplayTempBasalTreatment | ReplayInsulinHistoryExtendedBolusEntryV3;
 
 export type ReplayCanonicalBolusEvent = {
     family: 'loop';
@@ -1255,6 +1257,7 @@ export type ReplayValidationSections = {
     checkpointContinuity: ReplayValidationWarning[];
     originalParity: ReplayValidationWarning[];
     emulatedDivergence: ReplayValidationWarning[];
+    pumpEnactment: ReplayValidationWarning[];
 };
 
 export type ReplayValidationFrame = {

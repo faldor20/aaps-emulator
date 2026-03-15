@@ -94,7 +94,11 @@ export function getReplayHistoryItemDedupeKey(item: ReplayHistoryItem): string {
         return ['temp_basal', item.timestamp, item.rate, item.duration].join('|');
     }
 
-    return ['bolus', item.timestamp, item.created_at, item.amount].join('|');
+    if ('_type' in item) {
+        return ['bolus', item.timestamp, item.created_at, item.amount].join('|');
+    }
+
+    return ['extended_bolus', item.timestamp, item.amount, item.duration].join('|');
 }
 
 export function sortReplayHistoryDescending(history: ReplayHistoryItem[]): ReplayHistoryItem[] {

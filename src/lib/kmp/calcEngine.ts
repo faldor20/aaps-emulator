@@ -206,7 +206,15 @@ function resolveEntryTimestamp(entry: ReplayHistoryItem | SimpleTreatment): Date
   return simpleEntry.started_at ?? simpleEntry.date ?? simpleEntry.created_at;
 }
 
+function isExtendedBolusEntry(entry: ReplayHistoryItem | SimpleTreatment): entry is import('../types').ReplayInsulinHistoryExtendedBolusEntryV3 {
+  return 'kind' in entry && (entry as { kind?: unknown }).kind === 'extended_bolus';
+}
+
 function toIobBolus(entry: ReplayHistoryItem | SimpleTreatment) {
+  if (isExtendedBolusEntry(entry)) {
+    return undefined;
+  }
+
   if (!hasNumericAmount(entry)) {
     return undefined;
   }
@@ -219,6 +227,16 @@ function toIobBolus(entry: ReplayHistoryItem | SimpleTreatment) {
     'NORMAL',
     true,
     false,
+  );
+}
+
+function toIobExtendedBolus(entry: import('../types').ReplayInsulinHistoryExtendedBolusEntryV3) {
+  return new engine.IobExtendedBolus(
+    new Date(entry.timestamp).getTime(),
+    entry.duration * 60 * 1000,
+    entry.amount,
+    true,
+    entry.isEmulatingTempBasal ?? false,
   );
 }
 
@@ -245,6 +263,8 @@ function buildIobInput(
   profile: IobProfile,
   boluses: Array<InstanceType<typeof engine.IobBolus>>,
   tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>,
+  extendedBoluses: Array<InstanceType<typeof engine.IobExtendedBolus>>,
+  pumpFakingTempsByExtendedBoluses: boolean,
   options: IobComputationOptions,
 ) {
   return new engine.IobInput(
@@ -252,12 +272,12 @@ function buildIobInput(
     buildIobProfile(profile, now),
     boluses,
     tempBasals,
-    [],
+    extendedBoluses,
     buildIobAutosens(options.autosens),
     Boolean(profile.exercise_mode),
     normalizeHalfBasalExerciseTarget(profile.half_basal_exercise_target),
     Boolean(profile.temptargetSet),
-    false,
+    pumpFakingTempsByExtendedBoluses,
     2,
     options.includeZeroTemp ?? true,
   );
@@ -268,6 +288,8 @@ function buildIobArrayInput(
   profile: IobProfile,
   boluses: Array<InstanceType<typeof engine.IobBolus>>,
   tempBasals: Array<InstanceType<typeof engine.IobTempBasal>>,
+  extendedBoluses: Array<InstanceType<typeof engine.IobExtendedBolus>>,
+  pumpFakingTempsByExtendedBoluses: boolean,
   options: IobComputationOptions,
 ) {
   return new engine.IobArrayInput(
@@ -275,12 +297,12 @@ function buildIobArrayInput(
     buildIobProfile(profile, now),
     boluses,
     tempBasals,
-    [],
+    extendedBoluses,
     buildIobAutosens(options.autosens),
     Boolean(profile.exercise_mode),
     normalizeHalfBasalExerciseTarget(profile.half_basal_exercise_target),
     Boolean(profile.temptargetSet),
-    false,
+    pumpFakingTempsByExtendedBoluses,
     2,
     options.includeZeroTemp ?? true,
     now,
@@ -292,8 +314,22 @@ function buildIobArrayInput(
 function collectCanonicalIobInputs(history: ReplayHistoryItem[]) {
   const boluses: Array<InstanceType<typeof engine.IobBolus>> = [];
   const tempBasals: Array<InstanceType<typeof engine.IobTempBasal>> = [];
+  const extendedBoluses: Array<InstanceType<typeof engine.IobExtendedBolus>> = [];
+  // NOTE: pumpFakingTempsByExtendedBoluses is a global flag on the Kotlin engine input.
+  // If the history window contains a mix of isEmulatingTempBasal:true and false entries,
+  // the engine will apply the emulating-temp-basal IOB path to ALL extended boluses,
+  // not just the ones flagged. This is a limitation of the Kotlin engine API.
+  let pumpFakingTempsByExtendedBoluses = false;
 
   history.forEach((entry) => {
+    if (isExtendedBolusEntry(entry)) {
+      if (entry.isEmulatingTempBasal === true) {
+        pumpFakingTempsByExtendedBoluses = true;
+      }
+      extendedBoluses.push(toIobExtendedBolus(entry));
+      return;
+    }
+
     const bolus = toIobBolus(entry);
     if (bolus) {
       boluses.push(bolus);
@@ -305,7 +341,7 @@ function collectCanonicalIobInputs(history: ReplayHistoryItem[]) {
     }
   });
 
-  return { boluses, tempBasals };
+  return { boluses, tempBasals, extendedBoluses, pumpFakingTempsByExtendedBoluses };
 }
 
 function buildDetermineBasalInput(data: DetermineBasalData) {
@@ -479,7 +515,7 @@ export function calculateIobArray(clock: Date | string | number, profile: IobPro
     .filter((value): value is InstanceType<typeof engine.IobTempBasal> => value !== undefined);
 
   return (engine.calculateIobArray(
-    buildIobArrayInput(now, profile, boluses, tempBasals, {
+    buildIobArrayInput(now, profile, boluses, tempBasals, [], false, {
       includeZeroTemp: true,
       currentIOBOnly,
     })
@@ -494,9 +530,9 @@ export function calculateCanonicalReplayIob(
   currentIOBOnly = false,
 ): IobData {
   const now = toTimestamp(clock);
-  const { boluses, tempBasals } = collectCanonicalIobInputs(history);
+  const { boluses, tempBasals, extendedBoluses, pumpFakingTempsByExtendedBoluses } = collectCanonicalIobInputs(history);
   return (engine.calculateIobArray(
-    buildIobArrayInput(now, profile, boluses, tempBasals, {
+    buildIobArrayInput(now, profile, boluses, tempBasals, extendedBoluses, pumpFakingTempsByExtendedBoluses, {
       autosens,
       includeZeroTemp: true,
       currentIOBOnly,

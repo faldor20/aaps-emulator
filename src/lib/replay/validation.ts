@@ -1,4 +1,5 @@
 import { BRANCH_VALIDATION_TOLERANCES, compareLoggedAndReplayed } from './branchComparison';
+import { buildPumpEnactDiagnostics } from './pumpEnactDiagnostics';
 import type {
     BranchValidation,
     BranchValidationDelta,
@@ -167,6 +168,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
             checkpointContinuity: [],
             originalParity: [],
             emulatedDivergence: [],
+            pumpEnactment: [],
         },
         summary: summarizeReplayValidation(replayFrames),
     };
@@ -196,11 +198,6 @@ function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCod
             return { code: 'seed_contract_invalid', message: 'Replay seed failed runtime contract validation.' };
         case 'missing_required_v3_event_stream':
             return { code: 'missing_required_v3_event_stream', message: 'Required v3 top-level event streams are missing for runtime replay.' };
-        case 'unsupported_seed_active_extended_bolus':
-            return {
-                code: 'unsupported_seed_active_extended_bolus',
-                message: 'Replay bootstrap seed contains active extended bolus state that runtime replay cannot represent exactly.',
-            };
         case 'insufficient_v3_coverage':
             return { code: 'insufficient_v3_coverage', message: 'Replay seed coverage is insufficient for exact v3 runtime replay.' };
         case 'unsupported_v3_event_family':
@@ -430,6 +427,19 @@ function collectEmulatedDivergenceWarnings(report: ReplayValidationReport): Repl
     return dedupeWarnings(warnings);
 }
 
+function collectPumpEnactmentWarnings(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationWarning[] {
+    const contract = report.runtime.mode === 'exact_replay_supported' ? report.runtime.contract : undefined;
+    const pumpEnactEvents = contract?.pumpEnactEvents ?? parsedLog.pumpEnactEvents;
+    const loopEvents = contract?.loopEvents ?? parsedLog.loopEvents;
+
+    const diagnostics = buildPumpEnactDiagnostics(pumpEnactEvents, parsedLog.frames, loopEvents);
+    return dedupeWarnings(
+        diagnostics
+            .filter((d) => d.severity === 'warning')
+            .map((d) => ({ code: d.code, message: d.message })),
+    );
+}
+
 function buildValidationSections(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationSections {
     return {
         runtimeUnsupported: collectRuntimeUnsupportedWarnings(report),
@@ -437,6 +447,7 @@ function buildValidationSections(parsedLog: ParsedAnalysisLog, report: ReplayVal
         checkpointContinuity: collectCheckpointContinuityWarnings(parsedLog),
         originalParity: collectOriginalParityWarnings(report),
         emulatedDivergence: collectEmulatedDivergenceWarnings(report),
+        pumpEnactment: collectPumpEnactmentWarnings(parsedLog, report),
     };
 }
 
@@ -452,6 +463,8 @@ function formatSectionHeading(key: keyof ReplayValidationSections): string {
             return 'Original parity';
         case 'emulatedDivergence':
             return 'Emulated divergence';
+        case 'pumpEnactment':
+            return 'Pump enactment';
     }
 }
 
@@ -487,6 +500,7 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
                 ...sections.checkpointContinuity,
                 ...sections.originalParity,
                 ...sections.emulatedDivergence,
+                ...sections.pumpEnactment,
             ]),
         },
     };
@@ -513,6 +527,7 @@ export function formatValidationSections(report: ReplayValidationReport): string
         'checkpointContinuity',
         'originalParity',
         'emulatedDivergence',
+        'pumpEnactment',
     ];
 
     return orderedSections.flatMap((sectionKey) => {
