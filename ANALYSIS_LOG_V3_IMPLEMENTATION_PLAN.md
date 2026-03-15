@@ -12,7 +12,7 @@ The target end state is:
 - multiple physical log files can be concatenated safely
 - the earliest seed is used as the bootstrap seed for a continuous stitched stream when continuity holds
 - later seeds are treated as checkpoint/continuity diagnostics by default
-- continuity failures are represented explicitly as logical range boundaries or downgraded ranges
+- continuity failures are represented explicitly as logical range boundaries or validation-only ranges
 - replay consumes explicit post-seed domain events instead of inferring history from `aps.determine_basal.result`
 - unchanged replay stays exact when the v3 log is complete and coverage is sufficient
 
@@ -149,7 +149,7 @@ type ImportedAnalysisSource = {
 Current issue:
 
 - today the repo exposes one global `ParsedAnalysisLog` and one global runtime support verdict
-- the spec allows split/downgrade behavior when continuity fails, but there is no data shape for it
+- the spec allows split/validation-only behavior when continuity fails, but there is no data shape for it
 
 Implementation:
 
@@ -196,7 +196,7 @@ Tests to add first:
 - file order versus timestamp order rules are deterministic
 - rollover overlap dedupe works
 - overlap conflict detection works
-- explicit `continuity.reason` / `hadPriorGap` downgrade behavior works
+- explicit `continuity.reason` / `hadPriorGap` validation-only behavior works
 - earliest-seed stitched import does not zero earlier basal incorrectly
 - future temp events do not affect earlier frames
 
@@ -544,7 +544,7 @@ Policy:
 
 - if checkpoint comparisons agree, keep one stitched logical stream
 - if they warn but are not fatal, allow exact replay with warnings
-- if they show contradictory causal history, downgrade the later range or split internally using the explicit range model
+- if they show contradictory causal history, mark the later range validation-only or split internally using the explicit range model
 - never silently continue after a hard checkpoint conflict
 
 ## Phase 11: Add Extended Bolus Support To Replay IOB
@@ -614,8 +614,8 @@ Goal: make the v3 path safe to land incrementally.
 
 - exact replay supported for a complete stitched continuous log
 - warning-only continuity checkpoint from file rollover
-- downgrade on explicit restart/gap checkpoint
-- downgrade on contradictory checkpoint state
+- validation-only on explicit restart/gap checkpoint
+- validation-only on contradictory checkpoint state
 - exact support tied to coverage completeness and mandatory stream presence
 
 ### 13.3 Timeline/cursor tests

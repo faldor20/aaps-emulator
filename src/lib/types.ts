@@ -521,7 +521,7 @@ export type TreatmentTempBasalRecordV3 = AnalysisRecordBaseV3 & {
 
 export type TreatmentExtendedBolusRecordV3 = AnalysisRecordBaseV3 & {
     event: 'treatment.extended_bolus';
-    action: 'start' | 'update' | 'cancel' | 'invalidate';
+    action: 'start' | 'update' | 'stop' | 'cancel' | 'invalidate';
     entityId: string;
     extendedBolus: {
         startTime: number;
@@ -648,10 +648,10 @@ export type ReplayRuntimeMode = 'exact_replay_supported' | 'validation_only_unsu
 export type ReplayRuntimeUnsupportedReasonCode =
     | 'missing_replay_frames'
     | 'missing_replay_seed'
-    | 'missing_seed_history'
-    | 'missing_seed_history24'
-    | 'missing_seed_current_temp'
-    | 'missing_seed_basalprofile'
+    | 'missing_seed_insulin_history'
+    | 'missing_seed_insulin_history24h'
+    | 'missing_seed_insulin_current_temp'
+    | 'missing_seed_profile_basal_schedule'
     | 'missing_seed_profile_snapshot'
     | 'missing_seed_running_mode'
     | 'seed_event_conflict'
@@ -758,13 +758,24 @@ export type ReplayFidelityCoverage = {
     bolusEventCount: number;
 }
 
-export type ReplaySeed = {
-    history: ReplayHistoryItem[];
-    history24: ReplayHistoryItem[];
-    currentTemp?: CurrentTemp;
-    basalprofile?: BasalRate[];
+/**
+ * Internal parser seed state keeps the canonicalized bootstrap sections nested in the
+ * same v3 families that the import schema uses, while still carrying the normalized
+ * history/currentTemp details needed by the parser pipeline.
+ */
+export type CanonicalizedSeedSectionsV3 = {
     source?: ReplaySeedSource;
-    diagnostics: ReplayImportDiagnostics;
+    insulin: {
+        history: ReplayHistoryItem[];
+        history24: ReplayHistoryItem[];
+        canonicalHistoryEvents: ReplayCanonicalEvent[];
+        canonicalHistory24Events: ReplayCanonicalEvent[];
+        currentTemp?: CurrentTemp;
+        currentTempHasSafeAnchor: boolean;
+    };
+    profile: {
+        basalprofile?: BasalRate[];
+    };
 }
 
 export type ReplayCanonicalFamily = 'loop' | 'fixed' | 'glucose' | 'pump_enact' | 'checkpoint_seed';
@@ -842,7 +853,6 @@ export type ParsedAnalysisLog = {
     checkpointSeeds: ReplaySeedCheckpoint[];
     checkpointValidations: ReplayCheckpointValidation[];
     diagnostics: ReplayDiagnostic[];
-    replaySeed?: ReplaySeed;
     fidelitySummary: ReplayFidelity;
     replayRuntime: ReplayRuntimeContractResult;
 }
@@ -853,12 +863,15 @@ export type ParsedAnalysisLogV3 = ParsedAnalysisLog & {
 };
 
 export type ReplayRuntimeSeed = {
-    history: ReplayHistoryItem[];
-    history24: ReplayHistoryItem[];
-    currentTemp: CurrentTemp;
-    basalprofile: BasalRate[];
+    checkpoint: ReplaySeedCheckpoint;
     profile: ReplayProfileSeedV3;
     glucose: ReplayGlucoseSeedV3;
+    insulin: {
+        history: ReplayHistoryItem[];
+        history24: ReplayHistoryItem[];
+        currentTemp: CurrentTemp;
+        activeExtendedBolus?: ReplayActiveExtendedBolusV3;
+    };
     meals: ReplayMealSeedV3;
     tempTargets: ReplayTempTargetSeedV3;
     runningMode: ReplayRunningModeSeedV3;
@@ -1213,10 +1226,10 @@ export type ReplayTreatmentStoreCounts = {
 export type ReplayValidationWarningCode =
     | 'missing_replay_frames'
     | 'missing_replay_seed'
-    | 'missing_seed_history'
-    | 'missing_seed_history24'
-    | 'missing_seed_current_temp'
-    | 'missing_seed_basalprofile'
+    | 'missing_seed_insulin_history'
+    | 'missing_seed_insulin_history24h'
+    | 'missing_seed_insulin_current_temp'
+    | 'missing_seed_profile_basal_schedule'
     | 'missing_seed_profile_snapshot'
     | 'missing_seed_running_mode'
     | 'missing_basal_profile'

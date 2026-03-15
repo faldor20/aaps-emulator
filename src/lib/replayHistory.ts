@@ -1,4 +1,15 @@
-import type { AutoISFProfile, BasalRate, CurrentTemp, DetermineBasalResult, ReplayHistoryItem } from './types';
+import type {
+    AutoISFProfile,
+    BasalRate,
+    CurrentTemp,
+    DetermineBasalResult,
+    ReplayActiveExtendedBolusV3,
+    ReplayHistoryItem,
+    ReplayInsulinHistoryEntryV3,
+    ReplayInsulinHistoryExtendedBolusEntryV3,
+    ReplayRuntimeSeed,
+    ReplaySeedCheckpoint,
+} from './types';
 
 type SeededCurrentTempContext = {
     basalprofile?: BasalRate[];
@@ -139,6 +150,166 @@ export function mergeReplayHistorySorted(seedHistory: ReplayHistoryItem[], impor
 
 export function appendReplayHistory(history: ReplayHistoryItem[], additions: ReplayHistoryItem[]): ReplayHistoryItem[] {
     return mergeReplayHistory(history, additions);
+}
+
+function getExtendedBolusSeedKey(item: ReplayInsulinHistoryExtendedBolusEntryV3): string {
+    return [
+        item.kind,
+        item.timestamp,
+        item.amount,
+        item.duration,
+        item.entityId ?? '',
+        item.isEmulatingTempBasal ? 'emulating' : 'standard',
+    ].join('|');
+}
+
+function sortRuntimeSeedHistoryDescending(history: ReplayHistoryItem[]): ReplayHistoryItem[] {
+    return [...history].sort((left, right) => {
+        const timestampDelta = getReplayHistoryItemTimestamp(right) - getReplayHistoryItemTimestamp(left);
+        if (timestampDelta !== 0) {
+            return timestampDelta;
+        }
+
+        if ('kind' in left && left.kind === 'extended_bolus' && 'kind' in right && right.kind === 'extended_bolus') {
+            return getExtendedBolusSeedKey(left).localeCompare(getExtendedBolusSeedKey(right));
+        }
+
+        return getReplayHistoryItemDedupeKey(left).localeCompare(getReplayHistoryItemDedupeKey(right));
+    });
+}
+
+function normalizeRuntimeSeedHistory(history: ReplayHistoryItem[]): ReplayHistoryItem[] {
+    const normalized: ReplayHistoryItem[] = [];
+    const seen = new Set<string>();
+
+    for (const item of sortRuntimeSeedHistoryDescending(history)) {
+        const dedupeKey = 'kind' in item && item.kind === 'extended_bolus'
+            ? getExtendedBolusSeedKey(item)
+            : getReplayHistoryItemDedupeKey(item);
+        if (seen.has(dedupeKey)) {
+            continue;
+        }
+
+        seen.add(dedupeKey);
+        normalized.push(item);
+    }
+
+    return normalized;
+}
+
+function toRuntimeHistoryItemFromSeed(item: ReplayInsulinHistoryEntryV3): ReplayHistoryItem {
+    if (item.kind === 'bolus') {
+        return {
+            _type: 'Bolus',
+            amount: item.amount,
+            timestamp: item.timestamp,
+            created_at: item.created_at,
+        };
+    }
+
+    if (item.kind === 'temp_basal') {
+        return {
+            eventType: 'Temp Basal',
+            rate: item.rate,
+            duration: item.duration,
+            timestamp: item.timestamp,
+        };
+    }
+
+    return item;
+}
+
+function activeExtendedBolusToHistoryEntry(
+    activeExtendedBolus: ReplayActiveExtendedBolusV3,
+): ReplayInsulinHistoryExtendedBolusEntryV3 {
+    return {
+        kind: 'extended_bolus',
+        entityId: activeExtendedBolus.entityId,
+        timestamp: new Date(activeExtendedBolus.startTime).toISOString(),
+        amount: activeExtendedBolus.amount,
+        duration: activeExtendedBolus.duration,
+        isEmulatingTempBasal: activeExtendedBolus.isEmulatingTempBasal,
+    };
+}
+
+// Exact replay needs the bootstrap seed to tell one deterministic insulin story.
+// We normalize imported seed sections here so runtime and continuity use the same
+// treatment ordering and synthetic active-extended-bolus behavior.
+function prependSyntheticActiveExtendedBolusIfNeeded(
+    history: ReplayHistoryItem[],
+    activeExtendedBolus: ReplayActiveExtendedBolusV3 | undefined,
+): ReplayHistoryItem[] {
+    if (!activeExtendedBolus) {
+        return history;
+    }
+
+    const syntheticEntry = activeExtendedBolusToHistoryEntry(activeExtendedBolus);
+    const syntheticKey = getExtendedBolusSeedKey(syntheticEntry);
+    if (history.some((item) => 'kind' in item
+        && item.kind === 'extended_bolus'
+        && getExtendedBolusSeedKey(item) === syntheticKey)) {
+        return history;
+    }
+
+    return normalizeRuntimeSeedHistory([syntheticEntry, ...history]);
+}
+
+export type RuntimeSeedBuildResult = {
+    seed?: ReplayRuntimeSeed;
+    currentTempHasSafeAnchor: boolean;
+};
+
+export function buildRuntimeSeedFromCheckpoint(
+    checkpoint: ReplaySeedCheckpoint | undefined,
+    options: { currentTempCoverageHasSafeAnchor?: boolean } = {},
+): RuntimeSeedBuildResult {
+    if (!checkpoint) {
+        return { seed: undefined, currentTempHasSafeAnchor: true };
+    }
+
+    const normalizedCurrentTemp = canonicalizeSeededCurrentTemp(checkpoint.payload.insulin.currentTemp, {
+        basalprofile: checkpoint.payload.profile.basalprofile,
+        currentBasal: checkpoint.payload.profile.current_basal,
+        targetTime: checkpoint.timestamp,
+    });
+    const currentTempHasSafeAnchor = normalizedCurrentTemp.hasSafeAnchor
+        && (options.currentTempCoverageHasSafeAnchor ?? true);
+
+    if (!normalizedCurrentTemp.currentTemp || checkpoint.payload.profile.basalprofile.length === 0) {
+        return { seed: undefined, currentTempHasSafeAnchor };
+    }
+
+    const history = normalizeRuntimeSeedHistory(checkpoint.payload.insulin.history.map(toRuntimeHistoryItemFromSeed));
+    const history24 = normalizeRuntimeSeedHistory(checkpoint.payload.insulin.history24.map(toRuntimeHistoryItemFromSeed));
+    const activeExtendedBolus = checkpoint.payload.insulin.activeExtendedBolus;
+
+    return {
+        currentTempHasSafeAnchor,
+        seed: {
+            checkpoint,
+            profile: checkpoint.payload.profile,
+            glucose: {
+                ...checkpoint.payload.glucose,
+                history: checkpoint.payload.glucose.history ?? [],
+            },
+            insulin: {
+                history: prependSyntheticActiveExtendedBolusIfNeeded(history, activeExtendedBolus),
+                history24: prependSyntheticActiveExtendedBolusIfNeeded(history24, activeExtendedBolus),
+                currentTemp: normalizedCurrentTemp.currentTemp,
+                activeExtendedBolus,
+            },
+            meals: {
+                ...checkpoint.payload.meals,
+                entries: checkpoint.payload.meals.entries ?? [],
+            },
+            tempTargets: {
+                active: checkpoint.payload.tempTargets.active,
+                history: checkpoint.payload.tempTargets.history ?? [],
+            },
+            runningMode: checkpoint.payload.runningMode,
+            source: checkpoint.payload.source,
+        },
+    };
 }
 
 function shouldRecomputeSeededNeutralTemp(currentTemp: CurrentTemp, context: SeededCurrentTempContext): boolean {

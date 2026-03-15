@@ -2,13 +2,10 @@ import { classifyReplayFidelity } from './replay/fidelity';
 import { buildReplayRuntimeContract } from './replay/runtimeContract';
 import type {
     AnalysisRecordV3,
-    CurrentTemp,
+    CanonicalizedSeedSectionsV3,
     ImportedAnalysisSource,
     ParsedAnalysisLog,
     ParsedAnalysisRecord,
-    ReplayHistoryItem,
-    ReplaySeed,
-    ReplaySeedPayloadV3,
     ReplayFidelityCoverage,
 } from './types';
 import {
@@ -35,58 +32,6 @@ import {
 } from './replay/continuity';
 
 const SUPPORTED_ANALYSIS_SCHEMA_VERSION = 3;
-
-function toRuntimeHistoryItemFromV3(item: ReplaySeedPayloadV3['insulin']['history'][number]): ReplayHistoryItem | undefined {
-    if (item.kind === 'bolus') {
-        return {
-            _type: 'Bolus',
-            amount: item.amount,
-            timestamp: item.timestamp,
-            created_at: item.created_at,
-        };
-    }
-
-    if (item.kind === 'temp_basal') {
-        return {
-            eventType: 'Temp Basal',
-            rate: item.rate,
-            duration: item.duration,
-            timestamp: item.timestamp,
-        };
-    }
-
-    return undefined;
-}
-
-function buildReplaySeedFromBootstrapSeed(payload: ReplaySeedPayloadV3, currentTempHasSafeAnchor: boolean): ReplaySeed {
-    const history = payload.insulin.history
-        .map(toRuntimeHistoryItemFromV3)
-        .filter((item): item is ReplayHistoryItem => item !== undefined);
-    const history24 = payload.insulin.history24
-        .map(toRuntimeHistoryItemFromV3)
-        .filter((item): item is ReplayHistoryItem => item !== undefined);
-    const currentTemp: CurrentTemp | undefined = payload.insulin.currentTemp;
-    const basalprofile = payload.profile.basalprofile;
-
-    return {
-        history,
-        history24,
-        currentTemp,
-        basalprofile,
-        source: payload.source,
-        diagnostics: {
-            missing: [
-                ...(history.length > 0 ? [] : ['seed_history']),
-                ...(history24.length > 0 ? [] : ['history24']),
-                ...(basalprofile?.length ? [] : ['basalprofile']),
-            ],
-            warnings: [],
-            dedupedEvents: 0,
-            invalidEvents: 0,
-            currentTempHasSafeAnchor,
-        },
-    };
-}
 
 function parseRecord(text: string): ParsedAnalysisRecord {
     return JSON.parse(text) as ParsedAnalysisRecord;
@@ -123,13 +68,13 @@ export function parseImportedLog(importedSources: readonly ImportedAnalysisSourc
         applyV3Record(record as AnalysisRecordV3, accumulator, location, context);
     }
 
-    const finalReplaySeed = accumulator.bootstrapSeed
-        ? buildReplaySeedFromBootstrapSeed(accumulator.bootstrapSeed.payload, accumulator.seed.currentTempHasSafeAnchor)
+    const canonicalSeedSections: CanonicalizedSeedSectionsV3 | undefined = accumulator.bootstrapSeed
+        ? accumulator.seed
         : undefined;
 
     const mergedReplayEvents = finalizeCanonicalEvents([
-        ...accumulator.seed.canonicalHistoryEvents,
-        ...accumulator.seed.canonicalHistory24Events,
+        ...accumulator.seed.insulin.canonicalHistoryEvents,
+        ...accumulator.seed.insulin.canonicalHistory24Events,
         ...accumulator.canonicalEvents,
     ]);
 
@@ -162,21 +107,21 @@ export function parseImportedLog(importedSources: readonly ImportedAnalysisSourc
         schemaVersionsSeen: Array.from(schemaVersionsSeen).sort((left, right) => left - right),
         frameCount: accumulator.frames.length,
         replaySeedRecordCount: accumulator.replaySeedRecordCount,
-        importedSeedHistoryCount: finalReplaySeed?.history.length ?? 0,
-        importedSeedHistory24Count: finalReplaySeed?.history24.length ?? 0,
+        importedSeedHistoryCount: canonicalSeedSections?.insulin.history.length ?? 0,
+        importedSeedHistory24Count: canonicalSeedSections?.insulin.history24.length ?? 0,
         topLevelEventCount: accumulator.canonicalEvents.filter((event: typeof accumulator.canonicalEvents[number]) => event.bucket === 'top_level').length,
         canonicalEventCount: mergedReplayEvents.length,
         keptEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory).length,
         duplicateEventCount,
         droppedEventCount: diagnostics.filter((diagnostic) => diagnostic.code.startsWith('invalid_')).length,
         invalidTimestampCount: diagnostics.filter((diagnostic) => diagnostic.code.startsWith('invalid_')).length,
-        hasReplaySeedCurrentTemp: Boolean(finalReplaySeed?.currentTemp),
-        currentTempState: getCurrentTempState(finalReplaySeed),
-        currentTempHasSafeAnchor: finalReplaySeed?.diagnostics.currentTempHasSafeAnchor ?? true,
-        hasReplaySeedBasalProfile: Boolean(finalReplaySeed?.basalprofile?.length),
-        basalProfileState: getCoverageState(Boolean(finalReplaySeed?.basalprofile?.length)),
-        seedHistoryState: getCoverageState((finalReplaySeed?.history.length ?? 0) > 0),
-        history24State: getCoverageState((finalReplaySeed?.history24.length ?? 0) > 0),
+        hasReplaySeedCurrentTemp: Boolean(canonicalSeedSections?.insulin.currentTemp),
+        currentTempState: getCurrentTempState(canonicalSeedSections),
+        currentTempHasSafeAnchor: canonicalSeedSections?.insulin.currentTempHasSafeAnchor ?? true,
+        hasReplaySeedBasalProfile: Boolean(canonicalSeedSections?.profile.basalprofile?.length),
+        basalProfileState: getCoverageState(Boolean(canonicalSeedSections?.profile.basalprofile?.length)),
+        seedHistoryState: getCoverageState((canonicalSeedSections?.insulin.history.length ?? 0) > 0),
+        history24State: getCoverageState((canonicalSeedSections?.insulin.history24.length ?? 0) > 0),
         tempBasalEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory && event.kind === 'temp_basal').length,
         bolusEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory && event.kind === 'bolus').length,
     };
@@ -208,7 +153,6 @@ export function parseImportedLog(importedSources: readonly ImportedAnalysisSourc
         checkpointSeeds: accumulator.checkpointSeeds,
         checkpointValidations: [],
         diagnostics,
-        replaySeed: finalReplaySeed,
         fidelitySummary: classifyReplayFidelity({
             ...fidelityCoverage,
             diagnostics,
@@ -237,7 +181,6 @@ export function parseImportedLog(importedSources: readonly ImportedAnalysisSourc
         checkpointSeeds: accumulator.checkpointSeeds,
         checkpointValidations: [],
         diagnostics,
-        replaySeed: finalReplaySeed,
         fidelitySummary: classifyReplayFidelity({
             ...fidelityCoverage,
             diagnostics,

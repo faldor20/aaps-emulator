@@ -11,6 +11,42 @@ import { buildReplayValidationReport } from './validation';
 import type { ParsedAnalysisLog, ReplayRuntimeSeed } from '../types';
 import { advanceBranchStateToTime, createInitialBranchState, deriveBranchStepInput } from './branchRunner';
 
+function buildSeedCheckpoint(timestamp: number) {
+    return {
+        family: 'checkpoint_seed' as const,
+        kind: 'replay_seed' as const,
+        timestamp,
+        timestampIso: new Date(timestamp).toISOString(),
+        source: 'test-seed',
+        coverage: {
+            insulinHistory: 'complete' as const,
+            insulinHistory24h: 'complete' as const,
+            currentTemp: 'complete' as const,
+            extendedBolus: 'missing' as const,
+            basalProfile: 'complete' as const,
+            glucoseHistory: 'complete' as const,
+            mealState: 'complete' as const,
+            tempTargets: 'complete' as const,
+            runningMode: 'complete' as const,
+            sensitivityState: 'missing' as const,
+            activityState: 'missing' as const,
+            pumpEnactment: 'missing' as const,
+        },
+        continuity: { reason: 'export_start' as const },
+        isBootstrap: true,
+        payload: {} as any,
+        provenance: {
+            source: 'replay.seed' as const,
+            rawEvent: '{}',
+            schemaVersion: 3,
+            line: 1,
+            ingestOrder: 0,
+            sourceName: 'test',
+            sourceOrder: 0,
+        },
+    };
+}
+
 function cloneParsedWithExtraFrame(logText: string, minutesLater: number) {
     const parsed = parseLog(logText);
     const first = parsed.frames[0];
@@ -58,6 +94,7 @@ function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: 
                     {
                         family: 'loop',
                         kind: 'temp_basal',
+                        lifecycle: 'active',
                         rate: 0.75,
                         duration: 30,
                         timestamp,
@@ -156,10 +193,7 @@ describe('runReplayEmulation', () => {
     function buildSeedForFoundation(): ReplayRuntimeSeed {
         const timestamp = 1710000000000;
         return {
-            history: [],
-            history24: [],
-            currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
-            basalprofile: [{ minutes: 0, rate: 0.9 }],
+            checkpoint: buildSeedCheckpoint(timestamp),
             profile: {
                 basalprofile: [{ minutes: 0, rate: 0.9 }],
                 current_basal: 0.9,
@@ -182,6 +216,11 @@ describe('runReplayEmulation', () => {
                     date: timestamp,
                 },
                 history: [],
+            },
+            insulin: {
+                history: [],
+                history24: [],
+                currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
             },
             meals: {
                 carbs: 0,
@@ -404,12 +443,10 @@ describe('runReplayEmulation', () => {
         }
 
         const checkpointSeed = {
-            history: parsed.replayRuntime.contract.seed.history,
-            history24: parsed.replayRuntime.contract.seed.history24,
-            currentTemp: parsed.replayRuntime.contract.seed.currentTemp,
-            basalprofile: parsed.replayRuntime.contract.seed.basalprofile,
+            checkpoint: parsed.replayRuntime.contract.seed.checkpoint,
             profile: parsed.replayRuntime.contract.seed.profile,
             glucose: parsed.replayRuntime.contract.seed.glucose,
+            insulin: parsed.replayRuntime.contract.seed.insulin,
             meals: parsed.replayRuntime.contract.seed.meals,
             tempTargets: parsed.replayRuntime.contract.seed.tempTargets,
             runningMode: parsed.replayRuntime.contract.seed.runningMode,

@@ -70,8 +70,406 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.schemaVersion).toBe(3);
         expect(parsed.fidelitySummary.level).toBe('exact');
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
-        expect(parsed.replaySeed?.history).toHaveLength(3);
-        expect(parsed.replaySeed?.history24).toHaveLength(2);
+        expect(parsed.bootstrapSeed?.payload.insulin.history).toHaveLength(3);
+        expect(parsed.bootstrapSeed?.payload.insulin.history24).toHaveLength(2);
+        expect(parsed).not.toHaveProperty('replaySeed');
+    });
+
+    it('does not flag seed_event_conflict when a matching overlap shares a timestamp with another distinct bolus', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const matchedBolusTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-a');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'bolus',
+            timestamp: new Date(matchedBolusTime).toISOString(),
+            created_at: new Date(matchedBolusTime).toISOString(),
+            amount: 1,
+        }];
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'bolus',
+            timestamp: new Date(matchedBolusTime).toISOString(),
+            created_at: new Date(matchedBolusTime).toISOString(),
+            amount: 1,
+        }];
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: matchedBolusTime, action: 'add', entityId: 'bolus-match', bolus: { timestamp: matchedBolusTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: matchedBolusTime, action: 'add', entityId: 'bolus-extra', bolus: { timestamp: matchedBolusTime, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toEqual(expect.arrayContaining([
+            'seed_event_conflict',
+            'unsupported_v3_event_family',
+        ]));
+    });
+
+    it('preserves seeded extended bolus entries through the temporary runtime bridge', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const extendedTimestamp = new Date(seedTimestamp - 300_000).toISOString();
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-extended');
+
+        seedRecord.replaySeed.insulin.history = [{ kind: 'extended_bolus', timestamp: extendedTimestamp, amount: 1.2, duration: 60, isEmulatingTempBasal: false }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{ kind: 'extended_bolus', timestamp: extendedTimestamp, amount: 0.8, duration: 45, isEmulatingTempBasal: true }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 60_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 60_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.history[0]).toMatchObject({ kind: 'extended_bolus', amount: 1.2, duration: 60 });
+        expect(parsed.replayRuntime.contract.seed.insulin.history24[0]).toMatchObject({ kind: 'extended_bolus', amount: 0.8, duration: 45 });
+    });
+
+    it('preserves seeded extended bolus entries in bootstrap seed payload and runtime seed', () => {
+        const seedTimestamp = 1710000000000;
+        const extendedTimestamp = new Date(seedTimestamp - 300_000).toISOString();
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-extended-bootstrap');
+
+        seedRecord.replaySeed.coverage.extendedBolus = 'complete';
+        seedRecord.replaySeed.insulin.history = [{ kind: 'extended_bolus', entityId: 'eb-bootstrap', timestamp: extendedTimestamp, amount: 1.2, duration: 60, isEmulatingTempBasal: false }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{ kind: 'extended_bolus', entityId: 'eb-bootstrap-24', timestamp: extendedTimestamp, amount: 0.8, duration: 45, isEmulatingTempBasal: true }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(seedRecord));
+
+        expect(parsed.bootstrapSeed?.payload.insulin.history[0]).toMatchObject({ kind: 'extended_bolus', entityId: 'eb-bootstrap', amount: 1.2, duration: 60 });
+        expect(parsed.bootstrapSeed?.payload.insulin.history24[0]).toMatchObject({ kind: 'extended_bolus', entityId: 'eb-bootstrap-24', amount: 0.8, duration: 45, isEmulatingTempBasal: true });
+    });
+
+    it('does not duplicate synthetic active extended bolus when bootstrap history already contains it', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const extendedTimestamp = new Date(seedTimestamp).toISOString();
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-dup-extended');
+
+        seedRecord.replaySeed.coverage.extendedBolus = 'complete';
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'extended_bolus',
+            timestamp: extendedTimestamp,
+            amount: 1.2,
+            duration: 60,
+            isEmulatingTempBasal: false,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'extended_bolus',
+            timestamp: extendedTimestamp,
+            amount: 1.2,
+            duration: 60,
+            isEmulatingTempBasal: false,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+        (seedRecord.replaySeed.insulin as typeof seedRecord.replaySeed.insulin & {
+            activeExtendedBolus?: {
+                startTime: number;
+                duration: number;
+                remainingDuration: number;
+                amount: number;
+                deliveredSoFar: number;
+                isEmulatingTempBasal: boolean;
+            };
+        }).activeExtendedBolus = {
+            startTime: seedTimestamp,
+            duration: 60,
+            remainingDuration: 60,
+            amount: 1.2,
+            deliveredSoFar: 0,
+            isEmulatingTempBasal: false,
+        };
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp + 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp + 60_000, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 120_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 120_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.history.filter((item) => 'kind' in item && item.kind === 'extended_bolus')).toHaveLength(1);
+        expect(parsed.replayRuntime.contract.seed.insulin.history24.filter((item) => 'kind' in item && item.kind === 'extended_bolus')).toHaveLength(1);
+    });
+
+    it('does not suppress synthetic active extended bolus when only entity or emulation mode differs', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const extendedTimestamp = new Date(seedTimestamp).toISOString();
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-extended-identity');
+
+        seedRecord.replaySeed.coverage.extendedBolus = 'complete';
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'extended_bolus',
+            entityId: 'eb-history',
+            timestamp: extendedTimestamp,
+            amount: 1.2,
+            duration: 60,
+            isEmulatingTempBasal: true,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        (seedRecord.replaySeed.insulin as typeof seedRecord.replaySeed.insulin & {
+            activeExtendedBolus?: {
+                entityId?: string;
+                startTime: number;
+                duration: number;
+                remainingDuration: number;
+                amount: number;
+                deliveredSoFar: number;
+                isEmulatingTempBasal: boolean;
+            };
+        }).activeExtendedBolus = {
+            entityId: 'eb-active',
+            startTime: seedTimestamp,
+            duration: 60,
+            remainingDuration: 60,
+            amount: 1.2,
+            deliveredSoFar: 0,
+            isEmulatingTempBasal: false,
+        };
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp + 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp + 60_000, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 120_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 120_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.history.filter((item) => 'kind' in item && item.kind === 'extended_bolus')).toHaveLength(2);
+    });
+
+    it('normalizes bootstrap history ordering and dedupe while preserving seeded extended bolus entries', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-normalized');
+        const newerExtended = new Date(seedTimestamp - 60_000).toISOString();
+        const olderBolus = new Date(seedTimestamp - 300_000).toISOString();
+
+        seedRecord.replaySeed.coverage.extendedBolus = 'complete';
+        seedRecord.replaySeed.insulin.history = [
+            { kind: 'bolus', timestamp: olderBolus, created_at: olderBolus, amount: 1 },
+            { kind: 'extended_bolus', timestamp: newerExtended, amount: 1.2, duration: 60, isEmulatingTempBasal: false },
+            { kind: 'bolus', timestamp: olderBolus, created_at: olderBolus, amount: 1 },
+        ] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [
+            { kind: 'bolus', timestamp: olderBolus, created_at: olderBolus, amount: 1 },
+            { kind: 'extended_bolus', timestamp: newerExtended, amount: 1.2, duration: 60, isEmulatingTempBasal: false },
+            { kind: 'bolus', timestamp: olderBolus, created_at: olderBolus, amount: 1 },
+        ] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp + 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp + 60_000, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 120_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 120_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.history).toHaveLength(2);
+        expect(parsed.replayRuntime.contract.seed.insulin.history.map((item) => ('kind' in item ? item.kind : '_type' in item ? 'bolus' : 'temp_basal'))).toEqual(['extended_bolus', 'bolus']);
+        expect(parsed.replayRuntime.contract.seed.insulin.history24).toHaveLength(2);
+        expect(parsed.replayRuntime.contract.seed.insulin.history24.map((item) => ('kind' in item ? item.kind : '_type' in item ? 'bolus' : 'temp_basal'))).toEqual(['extended_bolus', 'bolus']);
+    });
+
+    it('preserves parser-normalized currentTemp semantics through the runtime seed', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-current-temp');
+
+        seedRecord.replaySeed.insulin.currentTemp = {
+            temp: 'absolute',
+            duration: 0,
+            rate: 0,
+            minutesrunning: 0,
+        };
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp + 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp + 60_000, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 120_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 120_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 }, currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } })), result: {} },
+        ));
+
+        expect(parsed.fidelitySummary.coverage?.currentTempHasSafeAnchor).toBe(true);
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.currentTemp).toEqual({
+            temp: 'absolute',
+            duration: 0,
+            rate: 0.9,
+            minutesrunning: 0,
+        });
+    });
+
+    it('reuses parser-normalized bootstrap currentTemp semantics for runtime gating', () => {
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-current-temp-safe-anchor');
+
+        seedRecord.replaySeed.insulin.currentTemp = {
+            temp: 'absolute',
+            duration: 0,
+            rate: 0,
+            minutesrunning: 0,
+        };
+
+        const parsed = parseLog(stringifyRecords(seedRecord));
+
+        expect(parsed.fidelitySummary.coverage?.currentTempHasSafeAnchor).toBe(true);
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('seed_contract_invalid');
+    });
+
+    it('treats lifecycle-changing overlap against seeded history as seed_event_conflict', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const overlapTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-a');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'bolus',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }];
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'bolus',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }];
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime, action: 'invalidate', entityId: 'bolus-1-invalidated', targetEntityId: 'bolus-1', bolus: { timestamp: overlapTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('seed_event_conflict');
+    });
+
+    it('does not treat unrelated same-timestamp invalidate overlap as seed_event_conflict', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const overlapTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-a');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'bolus',
+            entityId: 'bolus-1',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'bolus',
+            entityId: 'bolus-1',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime, action: 'invalidate', entityId: 'bolus-other-invalidated', targetEntityId: 'bolus-other', bolus: { timestamp: overlapTime, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toEqual(expect.arrayContaining([
+            'seed_event_conflict',
+            'unsupported_v3_event_family',
+        ]));
+    });
+
+    it('does not treat same-shape unrelated invalidate overlap as seed_event_conflict', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const overlapTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-a');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'bolus',
+            entityId: 'bolus-1',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'bolus',
+            entityId: 'bolus-1',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime, action: 'invalidate', entityId: 'bolus-other-invalidated', targetEntityId: 'bolus-other', bolus: { timestamp: overlapTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('seed_event_conflict');
+    });
+
+    it('excludes non-active bolus and temp-basal loop events from exact runtime replay contract', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const overlapTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-non-active-loop');
+
+        seedRecord.replaySeed.insulin.history = [{ kind: 'bolus', timestamp: new Date(overlapTime).toISOString(), created_at: new Date(overlapTime).toISOString(), amount: 1 }] as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{ kind: 'bolus', timestamp: new Date(overlapTime).toISOString(), created_at: new Date(overlapTime).toISOString(), amount: 1 }] as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime, action: 'add', entityId: 'bolus-1', bolus: { timestamp: overlapTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime + 60_000, action: 'invalidate', entityId: 'bolus-1-invalidated', targetEntityId: 'bolus-1', bolus: { timestamp: overlapTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 60_000, action: 'cancel', entityId: 'temp-1-cancel', targetEntityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp + 120_000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp + 120_000, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp + 120_000, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.loopEvents.filter((event) => event.kind === 'bolus' || event.kind === 'temp_basal').map((event) => event.lifecycle)).toEqual([
+            'active',
+            'invalidated',
+            'active',
+            'cancelled',
+        ]);
+        expect(parsed.replayRuntime.unsupportedReasons).toEqual([]);
+        expect(parsed.replayRuntime.contract.loopEvents).toHaveLength(2);
+        expect(parsed.replayRuntime.contract.loopEvents.every((event) => event.lifecycle === 'active')).toBe(true);
     });
 
     it('classifies a partial v3 seed as approximate with runtime gating reasons', () => {
@@ -81,8 +479,8 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.fidelitySummary.codes).toEqual(expect.arrayContaining(['missing_history24', 'missing_basal_profile']));
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toEqual(expect.arrayContaining([
-            'missing_seed_history24',
-            'missing_seed_basalprofile',
+            'missing_seed_insulin_history24h',
+            'missing_seed_profile_basal_schedule',
             'insufficient_v3_coverage',
         ]));
     });
@@ -422,7 +820,11 @@ describe('parseLog v3-only import handling', () => {
         ));
 
         expect(parsed.bootstrapSeed?.source).toBe('seed-a');
+        expect(parsed.bootstrapSeed?.payload.insulin.currentTemp?.rate).toBe(0.9);
+        expect(parsed.bootstrapSeed?.payload.profile.basalprofile).toHaveLength(1);
+        expect(parsed.checkpointSeeds).toHaveLength(1);
         expect(parsed.checkpointSeeds[0]?.source).toBe('seed-b');
+        expect(parsed).not.toHaveProperty('replaySeed');
     });
 
     it('records semantic checkpoint conflicts and downgrades later ranges conservatively', () => {
@@ -470,6 +872,7 @@ describe('parseLog v3-only import handling', () => {
                         history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
                         history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
                         currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
+                        activeExtendedBolus: { startTime: 1710000000000, duration: 60, remainingDuration: 60, amount: 1.2, deliveredSoFar: 0, isEmulatingTempBasal: false },
                     },
                     meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
                     tempTargets: { history: [] },
@@ -533,6 +936,597 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.diagnostics.some((diagnostic) => diagnostic.code === 'checkpoint_extended_bolus_conflict')).toBe(true);
         expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('continuity_conflict');
+    });
+
+    it('keeps explicit checkpoint active extended bolus conflicts even after an earlier matching stop event', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const activeExtendedBolus = {
+            entityId: 'eb-1',
+            startTime: 1710000000000,
+            duration: 60,
+            remainingDuration: 45,
+            amount: 1.2,
+            deliveredSoFar: 0.3,
+            isEmulatingTempBasal: false,
+        };
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: {
+                        insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'complete', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000300000, action: 'stop', entityId: 'eb-1', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 60, isEmulatingTempBasal: false } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: {
+                        insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'complete', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).toContain('checkpoint_extended_bolus_conflict');
+    });
+
+    it('uses extended bolus stop record time rather than start time for omission suppression', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const activeExtendedBolus = {
+            entityId: 'eb-stop-time',
+            startTime: 1710000000000,
+            duration: 120,
+            remainingDuration: 90,
+            amount: 1.2,
+            deliveredSoFar: 0.3,
+            isEmulatingTempBasal: false,
+        };
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'complete', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 0 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000300000, action: 'stop', entityId: 'eb-stop-time', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 120, isEmulatingTempBasal: false } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000200000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000200000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000200000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 20 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000200000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000200000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000200000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000200000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 20 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).toContain('checkpoint_extended_bolus_conflict');
+    });
+
+    it('keeps checkpoint validation loop history even when runtime exact mode is downgraded for unsupported families', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const parsed = parseLog(stringifyRecords(
+            buildMinimalSeedRecord(1710000000000, 'seed-a'),
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: 1710000300000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: 1710000300000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: 1710000300000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: 1710000300000, rate: 1.2, duration: 60, isAbsolute: true } },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000450000, action: 'start', entityId: 'eb-unsupported', extendedBolus: { startTime: 1710000450000, amount: 0.8, duration: 30, isEmulatingTempBasal: false } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 10, rate: 0.4, minutesrunning: 20 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 1710000300000, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 10, rate: 1.2, minutesrunning: 20 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).toContain('checkpoint_temp_conflict');
+    });
+
+    it('canonicalizes checkpoint currentTemp before semantic comparison', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const parsed = parseLog(stringifyRecords(
+            buildMinimalSeedRecord(1710000000000, 'seed-a'),
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: 1710000300000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: 1710000300000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: 1710000300000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: 1710000300000, rate: 0.9, duration: 30, isAbsolute: true } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 1710000300000, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).not.toContain('checkpoint_temp_conflict');
+    });
+
+    it('excludes cancelled and invalidated bolus/temp-basal loop events from checkpoint snapshot semantics', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const startTimestamp = 1710000000000;
+        const dosingTimestamp = startTimestamp + 30_000;
+        const checkpointTimestamp = startTimestamp + 60_000;
+
+        const parsed = parseLog(stringifyRecords(
+            buildMinimalSeedRecord(startTimestamp, 'seed-a'),
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: dosingTimestamp + 1, action: 'invalidate', entityId: 'bolus-1-invalidated', targetEntityId: 'bolus-1', bolus: { timestamp: dosingTimestamp, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: dosingTimestamp + 1, action: 'cancel', entityId: 'temp-1-cancel', targetEntityId: 'temp-1', tempBasal: { startTime: dosingTimestamp, rate: 1.3, duration: 30, isAbsolute: true } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: checkpointTimestamp,
+                replaySeed: {
+                    ...buildMinimalSeedRecord(checkpointTimestamp, 'seed-b').replaySeed,
+                    continuity: { reason: 'manual_export' },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(startTimestamp - 300_000).toISOString(), created_at: new Date(startTimestamp - 300_000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(startTimestamp - 300_000).toISOString(), created_at: new Date(startTimestamp - 300_000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 },
+                    },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: checkpointTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: checkpointTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: checkpointTimestamp, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.loopEvents.filter((event) => event.kind === 'bolus' || event.kind === 'temp_basal').map((event) => event.lifecycle)).toEqual(['invalidated', 'cancelled']);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).not.toContain('checkpoint_temp_conflict');
+    });
+
+    it('downgrades omitted checkpoint active extended bolus conservatively when bootstrap started with one', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'complete',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'complete',
+                        tempTargets: 'complete',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 0 },
+                        activeExtendedBolus: { startTime: 1710000000000, duration: 60, remainingDuration: 45, amount: 1.2, deliveredSoFar: 0.3, isEmulatingTempBasal: false },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: 1710000300000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: 1710000300000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: 1710000300000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: 1710000300000, rate: 1.2, duration: 60, isAbsolute: true } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'missing',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'complete',
+                        tempTargets: 'complete',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 1710000300000, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).toContain('checkpoint_extended_bolus_conflict');
+        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('continuity_conflict');
+    });
+
+    it('does not conflict on omitted checkpoint active extended bolus after a matching stop event ended it earlier', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const activeExtendedBolus = {
+            entityId: 'eb-1',
+            startTime: 1710000000000,
+            duration: 60,
+            remainingDuration: 45,
+            amount: 1.2,
+            deliveredSoFar: 0.3,
+            isEmulatingTempBasal: false,
+        };
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'complete',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'complete',
+                        tempTargets: 'complete',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 0 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000300000, action: 'stop', entityId: 'eb-1', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 60, isEmulatingTempBasal: false } },
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: 1710000300000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: 1710000300000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: 1710000300000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: 1710000300000, rate: 1.2, duration: 60, isAbsolute: true } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: {
+                        insulinHistory: 'complete',
+                        insulinHistory24h: 'complete',
+                        currentTemp: 'complete',
+                        extendedBolus: 'missing',
+                        basalProfile: 'complete',
+                        glucoseHistory: 'complete',
+                        mealState: 'complete',
+                        tempTargets: 'complete',
+                        runningMode: 'complete',
+                        sensitivityState: 'missing',
+                        activityState: 'missing',
+                        pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 1710000300000, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000600000, action: 'stop', entityId: 'eb-1', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 60, isEmulatingTempBasal: false } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).not.toContain('checkpoint_extended_bolus_conflict');
+    });
+
+    it('does not conflict on omitted checkpoint active extended bolus when a matching stop targets the bootstrap entity', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const activeExtendedBolus = {
+            entityId: 'eb-1',
+            startTime: 1710000000000,
+            duration: 60,
+            remainingDuration: 45,
+            amount: 1.2,
+            deliveredSoFar: 0.3,
+            isEmulatingTempBasal: false,
+        };
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'complete', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 0 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000300000, action: 'stop', entityId: 'eb-1-stop', targetEntityId: 'eb-1', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 60, isEmulatingTempBasal: false } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 1710000300000, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).not.toContain('checkpoint_extended_bolus_conflict');
+    });
+
+    it('does not suppress omitted checkpoint active extended bolus when bootstrap id is missing and an unrelated stop also lacks ids', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const activeExtendedBolus = {
+            startTime: 1710000000000,
+            duration: 60,
+            remainingDuration: 45,
+            amount: 1.2,
+            deliveredSoFar: 0.3,
+            isEmulatingTempBasal: false,
+        };
+        const parsed = parseLog(stringifyRecords(
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'complete', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 0 },
+                        activeExtendedBolus,
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'treatment.extended_bolus', timestamp: 1710000300000, action: 'stop', entityId: 'eb-other-stop', extendedBolus: { startTime: 1710000000000, amount: 1.2, duration: 60, isEmulatingTempBasal: false } },
+            {
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        history24: [{ kind: 'bolus', timestamp: new Date(1709999700000).toISOString(), created_at: new Date(1709999700000).toISOString(), amount: 1 }],
+                        currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: 1710000600000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: 1710000600000, glucoseStatus: { ...frameInput.glucoseStatus, date: 1710000600000, glucose: 145 }, currentTemp: { temp: 'absolute', duration: 30, rate: 1.2, minutesrunning: 30 } })), result: {} },
+        ));
+
+        expect(parsed.checkpointValidations).toHaveLength(1);
+        expect(parsed.checkpointValidations[0]?.conflictDiagnostics.map((diagnostic) => diagnostic.code)).toContain('checkpoint_extended_bolus_conflict');
+    });
+
+    it('treats same-shape invalidate without target linkage as seed_event_conflict when it best-matches the seeded treatment', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const overlapTime = seedTimestamp - 300_000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-a');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'bolus',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'bolus',
+            timestamp: new Date(overlapTime).toISOString(),
+            created_at: new Date(overlapTime).toISOString(),
+            amount: 1,
+        }] as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: overlapTime, action: 'invalidate', entityId: 'bolus-invalidated-record', bolus: { timestamp: overlapTime, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('seed_event_conflict');
+    });
+
+    it('preserves entity and emulation-distinct extended boluses when runtime merges history', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-runtime-merge-extended');
+
+        seedRecord.replaySeed.coverage.extendedBolus = 'complete';
+        seedRecord.replaySeed.insulin.history24 = [{ kind: 'extended_bolus', entityId: 'eb-24', timestamp: new Date(seedTimestamp - 300_000).toISOString(), amount: 1.2, duration: 60, isEmulatingTempBasal: true }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+        (seedRecord.replaySeed.insulin as typeof seedRecord.replaySeed.insulin & {
+            activeExtendedBolus?: {
+                entityId?: string;
+                startTime: number;
+                duration: number;
+                remainingDuration: number;
+                amount: number;
+                deliveredSoFar: number;
+                isEmulatingTempBasal: boolean;
+            };
+        }).activeExtendedBolus = {
+            entityId: 'eb-active',
+            startTime: seedTimestamp,
+            duration: 60,
+            remainingDuration: 60,
+            amount: 1.2,
+            deliveredSoFar: 0,
+            isEmulatingTempBasal: false,
+        };
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp + 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp + 60_000, amount: 0.4, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp + 120_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp + 120_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp + 180_000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp + 180_000, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp + 180_000, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.history24.filter((item) => 'kind' in item && item.kind === 'extended_bolus')).toHaveLength(2);
     });
 
         it('converts active extended bolus state to history entry rather than blocking runtime replay', () => {

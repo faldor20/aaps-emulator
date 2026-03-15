@@ -180,14 +180,14 @@ function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCod
             return { code: 'missing_replay_frames', message: 'Runtime replay requires at least one determine-basal frame.' };
         case 'missing_replay_seed':
             return { code: 'missing_replay_seed', message: 'Runtime replay requires an imported replay seed.' };
-        case 'missing_seed_history':
-            return { code: 'missing_seed_history', message: 'Replay seed history is missing or incomplete.' };
-        case 'missing_seed_history24':
-            return { code: 'missing_seed_history24', message: '24h replay seed history is missing or incomplete.' };
-        case 'missing_seed_current_temp':
-            return { code: 'missing_seed_current_temp', message: 'Replay seed current temp is missing.' };
-        case 'missing_seed_basalprofile':
-            return { code: 'missing_seed_basalprofile', message: 'Replay basal profile is missing or incomplete.' };
+        case 'missing_seed_insulin_history':
+            return { code: 'missing_seed_insulin_history', message: 'Replay seed insulin history is missing or incomplete.' };
+        case 'missing_seed_insulin_history24h':
+            return { code: 'missing_seed_insulin_history24h', message: 'Replay seed insulin history24h is missing or incomplete.' };
+        case 'missing_seed_insulin_current_temp':
+            return { code: 'missing_seed_insulin_current_temp', message: 'Replay seed insulin current temp is missing.' };
+        case 'missing_seed_profile_basal_schedule':
+            return { code: 'missing_seed_profile_basal_schedule', message: 'Replay seed profile basal schedule is missing or incomplete.' };
         case 'missing_seed_profile_snapshot':
             return { code: 'missing_seed_profile_snapshot', message: 'Replay seed effective profile snapshot is missing.' };
         case 'missing_seed_running_mode':

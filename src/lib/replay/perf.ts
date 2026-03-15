@@ -116,7 +116,7 @@ export function summarizeReplayStateGrowth(results: readonly EmulationResult[]):
 export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, results: readonly EmulationResult[]): ReplayStateGrowthSummary {
     const summary = summarizeReplayStateGrowth(results);
     const maxOriginalHistoryCount = parsedLog.replayRuntime.mode === 'exact_replay_supported'
-        ? parsedLog.replayRuntime.contract.seed.history.length + parsedLog.replayRuntime.contract.loopEvents.length
+        ? parsedLog.replayRuntime.contract.seed.insulin.history.length + parsedLog.replayRuntime.contract.loopEvents.length
         : 0;
 
     let executedEmulatedFrameCount = 0;

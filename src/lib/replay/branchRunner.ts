@@ -197,11 +197,11 @@ export function shouldContinueOverride(previousStep: DetermineBasalData | undefi
 }
 
 function buildBranchFallbackCurrentTemp(state: ReplayBranchState, profile: AutoISFProfile, targetTime: number): CurrentTemp {
-    if (state.seed.currentTemp.duration > 0) {
-        return state.seed.currentTemp;
+    if (state.seed.insulin.currentTemp.duration > 0) {
+        return state.seed.insulin.currentTemp;
     }
 
-    return buildNeutralCurrentTemp(profile, targetTime, state.seed.basalprofile);
+    return buildNeutralCurrentTemp(profile, targetTime, state.seed.profile.basalprofile);
 }
 
 function buildSeedBaseProfile(seed: ReplayRuntimeSeed): AutoISFProfile {
@@ -356,9 +356,9 @@ export function createInitialBranchState(seed: ReplayRuntimeSeed): ReplayBranchS
     return {
         lastProcessedTime: undefined,
         timelineCursor: createReplayTimelineCursor(),
-        activeTemp: seed.currentTemp,
+        activeTemp: seed.insulin.currentTemp,
         sharedState: createInitialSharedState(seed),
-        treatmentStore: [...seed.history],
+        treatmentStore: [...seed.insulin.history],
         appliedTreatments: [],
         loggedLoopDosingApplicationCount: 0,
         validation: [],
@@ -537,7 +537,7 @@ export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchSta
     const overrideAdjustedProfile = buildOverrideProfile(frame.input.profile, mode === 'emulated' ? overrideProfile : undefined);
     const profile = deriveProfileFromSharedState(overrideAdjustedProfile, state.sharedState, frame.input.currentTime);
     const activeRunningMode = resolveActiveRunningMode(state.sharedState, frame.input.currentTime);
-    const insulinHistory = mergeReplayHistorySorted(state.seed.history24, state.treatmentStore);
+    const insulinHistory = mergeReplayHistorySorted(state.seed.insulin.history24, state.treatmentStore);
     const fallbackCurrentTemp = buildBranchFallbackCurrentTemp(state, profile, frame.input.currentTime);
     const currentTemp = resolveCurrentTempFromHistory(state.treatmentStore, fallbackCurrentTemp, frame.input.currentTime);
     const insulinAwareStep = applyInsulinConfig({
@@ -554,7 +554,7 @@ export function deriveBranchStepInput(frame: ReplayFrame, state: ReplayBranchSta
         insulinAwareStep.profile,
         frame.input.currentTime,
         insulinHistory,
-        state.seed.basalprofile,
+        state.seed.profile.basalprofile,
     );
 
     if (!glucoseState?.lastDerivation) {

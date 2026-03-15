@@ -3,7 +3,9 @@ import type {
     AnalysisRecordV3,
     ReplayCanonicalEvent,
     ReplayHistoryItem,
+    ReplayInsulinHistoryBolusEntryV3,
     ReplayInsulinHistoryEntryV3,
+    ReplayInsulinHistoryTempBasalEntryV3,
     ReplayCanonicalCarbsEvent,
     ReplayCanonicalEffectiveProfileSwitchEvent,
     ReplayCanonicalExtendedBolusEvent,
@@ -28,7 +30,7 @@ import {
 } from './shared';
 
 function lifecycleFromAction(action: string): 'active' | 'cancelled' | 'invalidated' {
-    if (action === 'cancel') {
+    if (action === 'cancel' || action === 'stop') {
         return 'cancelled';
     }
 
@@ -46,20 +48,26 @@ function makeIso(timestamp: number): string {
 function toReplayHistoryItem(item: ReplayInsulinHistoryEntryV3): ReplayHistoryItem | undefined {
     if (item.kind === 'bolus') {
         return {
+            entityId: item.entityId,
             _type: 'Bolus',
             amount: item.amount,
             timestamp: item.timestamp,
             created_at: item.created_at,
-        };
+        } as ReplayHistoryItem & ReplayInsulinHistoryBolusEntryV3;
     }
 
     if (item.kind === 'temp_basal') {
         return {
+            entityId: item.entityId,
             eventType: 'Temp Basal',
             rate: item.rate,
             duration: item.duration,
             timestamp: item.timestamp,
-        };
+        } as ReplayHistoryItem & ReplayInsulinHistoryTempBasalEntryV3;
+    }
+
+    if (item.kind === 'extended_bolus') {
+        return item;
     }
 
     return undefined;
@@ -71,21 +79,55 @@ function toCanonicalSeedEvent(
     record: Extract<AnalysisRecordV3, { event: 'replay.seed' }>,
     location: RecordLocation,
 ): ReplayCanonicalEvent | undefined {
+    const entityId = 'entityId' in item && typeof item.entityId === 'string'
+        ? item.entityId
+        : undefined;
+
+    if ('kind' in item && item.kind === 'extended_bolus') {
+        return undefined;
+    }
+
     return 'eventType' in item
-        ? createCanonicalTempBasalEvent({
+        ? (() => {
+            const event = createCanonicalTempBasalEvent({
             rate: item.rate,
             duration: item.duration,
             timestamp: item.timestamp,
             bucket,
             provenance: createProvenance(record, location, bucket === 'seed.history' ? 'replay.seed.history' : 'replay.seed.history24', record.replaySeed.source),
-        })
-        : createCanonicalBolusEvent({
+            });
+            return event
+                ? {
+                    ...event,
+                    entityId,
+                    provenance: {
+                        ...event.provenance,
+                        entityId,
+                    },
+                }
+                : undefined;
+        })()
+        : !('_type' in item)
+            ? undefined
+        : (() => {
+            const event = createCanonicalBolusEvent({
             amount: item.amount,
             timestamp: item.timestamp,
             createdAt: item.created_at,
             bucket,
             provenance: createProvenance(record, location, bucket === 'seed.history' ? 'replay.seed.history' : 'replay.seed.history24', record.replaySeed.source),
-        });
+            });
+            return event
+                ? {
+                    ...event,
+                    entityId,
+                    provenance: {
+                        ...event.provenance,
+                        entityId,
+                    },
+                }
+                : undefined;
+        })();
 }
 
 export function applyV3Record(
@@ -137,18 +179,24 @@ export function applyV3Record(
                 targetTime: record.timestamp,
             });
             accumulator.seed = {
-                canonicalHistoryEvents: history.flatMap((item) => {
-                    const event = toCanonicalSeedEvent(item, 'seed.history', record, location);
-                    return event ? [event] : [];
-                }),
-                canonicalHistory24Events: history24.flatMap((item) => {
-                    const event = toCanonicalSeedEvent(item, 'seed.history24', record, location);
-                    return event ? [event] : [];
-                }),
-                currentTemp: normalizedCurrentTemp.currentTemp,
-                currentTempHasSafeAnchor: normalizedCurrentTemp.hasSafeAnchor,
-                basalprofile: record.replaySeed.profile.basalprofile,
                 source: record.replaySeed.source,
+                insulin: {
+                    history,
+                    history24,
+                    canonicalHistoryEvents: history.flatMap((item) => {
+                        const event = toCanonicalSeedEvent(item, 'seed.history', record, location);
+                        return event ? [event] : [];
+                    }),
+                    canonicalHistory24Events: history24.flatMap((item) => {
+                        const event = toCanonicalSeedEvent(item, 'seed.history24', record, location);
+                        return event ? [event] : [];
+                    }),
+                    currentTemp: normalizedCurrentTemp.currentTemp,
+                    currentTempHasSafeAnchor: normalizedCurrentTemp.hasSafeAnchor,
+                },
+                profile: {
+                    basalprofile: record.replaySeed.profile.basalprofile,
+                },
             };
         }
         return;
@@ -240,7 +288,8 @@ export function applyV3Record(
     }
 
     if (record.event === 'treatment.extended_bolus') {
-        const timestamp = normalizeTimestamp(record.extendedBolus.startTime);
+        const eventLifecycle = lifecycleFromAction(record.action);
+        const timestamp = normalizeTimestamp(eventLifecycle === 'active' ? record.extendedBolus.startTime : record.timestamp);
         if (timestamp === undefined || !Number.isFinite(record.extendedBolus.amount) || !Number.isFinite(record.extendedBolus.duration)) {
             pushDiagnostic(context, {
                 code: 'invalid_v3_extended_bolus',
@@ -259,7 +308,7 @@ export function applyV3Record(
             timestampIso: makeIso(timestamp),
             amount: record.extendedBolus.amount,
             duration: record.extendedBolus.duration,
-            lifecycle: lifecycleFromAction(record.action),
+            lifecycle: eventLifecycle,
             isEmulatingTempBasal: record.extendedBolus.isEmulatingTempBasal,
             entityId: record.entityId,
             targetEntityId: record.targetEntityId,

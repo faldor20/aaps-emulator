@@ -2,15 +2,15 @@
 
 Status: proposed
 
-This document defines a complete `analysis.log` schema for accurate replay and emulation.
+This document defines a complete `analysis.log` v3 schema for accurate replay and emulation.
 
-The main change from the current v2 contract is that v3 treats one log segment as one complete causal stream:
+The main change from the current v2 contract is that v3 treats replay input as an explicit causal stream:
 
-- exactly one `replay.seed` at the segment start
-- all materially relevant post-seed events emitted explicitly as top-level records
-- `aps.determine_basal` retained as a validation/checkpoint record, not as treatment history
+- the earliest `replay.seed` in a logical segment defines the bootstrap state
+- all materially relevant post-seed events are emitted explicitly as top-level records
+- `aps.determine_basal` remains a validation/checkpoint record, not treatment history
 
-If a segment is complete under this spec, replay can always start from the earliest seed for that segment. Later full seeds are unnecessary and should only appear when a new segment starts.
+If a continuous history is complete under this spec, replay can always start from the earliest seed for that logical segment. Additional `replay.seed` records may appear at physical file boundaries and are treated as continuity checkpoints, not replacement bootstrap state.
 
 ## Goals
 
@@ -31,22 +31,23 @@ The v3 format must make it possible to:
 
 ## Core Rules
 
-1. One seed defines one segment.
+1. One earliest seed bootstraps one logical segment.
 2. `replay.seed.timestamp` is the segment snapshot time `T0`.
 3. Seeded state describes the world strictly at or before `T0`.
 4. Top-level events describe facts at or after `T0`.
 5. Top-level treatment events must be actual enacted or persisted facts, not inferred recommendations.
 6. `aps.determine_basal` records are validation/checkpoint records only.
 7. If continuity changes materially, start a new segment and emit a new seed.
-8. Within one continuous segment, do not emit repeated full `replay.seed` records.
+8. Later `replay.seed` records inside a stitched continuous history are allowed only as physical-file rollover checkpoints and do not replace the bootstrap seed unless continuity fails.
 
 ## Segment Model
 
 One segment is a time-ordered stream of records:
 
-1. one `replay.seed`
+1. one bootstrap `replay.seed`
 2. zero or more top-level event records
 3. zero or more `aps.determine_basal` records
+4. optional later `replay.seed` records only when concatenated physical files begin with their own bootstrap snapshot but continuity still holds
 
 Logical replay segments should be cut when replay cannot safely continue from prior assumptions, including:
 
@@ -179,7 +180,7 @@ Writer guidance:
 
 ## replay.seed
 
-Exactly one `replay.seed` appears at the start of a segment.
+Exactly one bootstrap `replay.seed` appears at the start of a logical segment. Additional `replay.seed` records may appear later when concatenated physical files each begin with their own bootstrap snapshot.
 
 ```ts
 type ReplaySeedRecordV3 = {
@@ -205,11 +206,6 @@ type ReplaySeedPayloadV3 = {
   activity?: ReplayActivitySeedV3;
   metadata?: ReplayMetadataSeedV3;
 
-  // Compatibility aliases may still be written while the importer migrates.
-  history?: ReplayInsulinHistoryEntryV3[];
-  history24?: ReplayInsulinHistoryEntryV3[];
-  currentTemp?: ReplayCurrentTempV3;
-  basalprofile?: ReplayBasalRateV3[];
 };
 ```
 
@@ -818,7 +814,7 @@ Rules:
 
 A segment is exact-replay-capable only if all of the following are true:
 
-- exactly one `replay.seed` at the segment start
+- one bootstrap `replay.seed` at the logical segment start
 - complete seeded insulin history at `T0`
 - complete seeded basal profile at `T0`
 - safely anchored active temp at `T0`
@@ -837,7 +833,7 @@ A segment is exact-replay-capable only if all of the following are true:
 - all post-`T0` relevant actual delivery outcomes logged via `pump.enact`
 - `aps.determine_basal` frames present for validation and loop checkpoints
 
-If any materially relevant category is missing, the correct result is not hidden inference from determine-basal outputs. The correct result is degraded fidelity or replay rejection, depending on runtime policy.
+If any materially relevant category is missing, the correct result is not hidden inference from determine-basal outputs. The correct result is explicit validation-only handling or replay rejection, depending on runtime policy.
 
 ## Representation Notes
 
@@ -871,15 +867,6 @@ That works only if the top-level stream includes all later replay-relevant chang
 
 If those changes are not logged, the segment is incomplete and exact replay is impossible.
 
-## Migration Guidance
-
-1. Keep current v2 importer/runtime behavior frozen.
-2. Add v3 writer support in AndroidAPS.
-3. Emit one seed per continuous segment.
-4. Emit the mandatory top-level event stream above.
-5. Upgrade the emulator to consume v3 records directly.
-6. Remove v2 merge assumptions once v3 coverage is proven.
-
 ## Summary
 
 The minimum replay-relevant v3 event set is:
@@ -897,4 +884,4 @@ The minimum replay-relevant v3 event set is:
 - `system.running_mode`
 - `pump.enact`
 
-With that seed + event model, one complete segment can be replayed from its earliest seed without needing later full replay checkpoints.
+With that seed + event model, one complete logical segment can be replayed from its earliest seed. Later `replay.seed` records from concatenated physical files remain continuity checkpoints only.

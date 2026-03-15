@@ -62,10 +62,11 @@ The remaining work below should be read as corrective work on top of the current
 
 Before the split point it is valid for both branches to read from the same imported replay contract data:
 
-- replay seed history
-- replay seed history24
-- replay seed current temp
-- replay seed basal profile
+- replay seed insulin history (`replaySeed.insulin.history`)
+- replay seed insulin history24 (`replaySeed.insulin.history24`)
+- replay seed active temp and active extended bolus state (`replaySeed.insulin.currentTemp`, `replaySeed.insulin.activeExtendedBolus`)
+- replay seed effective profile snapshot (`replaySeed.profile`)
+- replay seed running-mode, meal, temp-target, and other immutable bootstrap context
 - canonical logged replay timeline
 - fixed non-loop events from the log
 - immutable frame inputs

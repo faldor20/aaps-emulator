@@ -8,6 +8,42 @@ import type { ReplayFrame, ReplayFixedNonLoopEventEntry, ReplayEventProvenance, 
 import { buildCanonicalReplayTimeline } from './timeline';
 import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
 
+function buildSeedCheckpoint(timestamp: number) {
+    return {
+        family: 'checkpoint_seed' as const,
+        kind: 'replay_seed' as const,
+        timestamp,
+        timestampIso: new Date(timestamp).toISOString(),
+        source: 'test-seed',
+        coverage: {
+            insulinHistory: 'complete' as const,
+            insulinHistory24h: 'complete' as const,
+            currentTemp: 'complete' as const,
+            extendedBolus: 'missing' as const,
+            basalProfile: 'complete' as const,
+            glucoseHistory: 'complete' as const,
+            mealState: 'complete' as const,
+            tempTargets: 'complete' as const,
+            runningMode: 'complete' as const,
+            sensitivityState: 'missing' as const,
+            activityState: 'missing' as const,
+            pumpEnactment: 'missing' as const,
+        },
+        continuity: { reason: 'export_start' as const },
+        isBootstrap: true,
+        payload: {} as any,
+        provenance: {
+            source: 'replay.seed' as const,
+            rawEvent: '{}',
+            schemaVersion: 3,
+            line: 1,
+            ingestOrder: 0,
+            sourceName: 'test',
+            sourceOrder: 0,
+        },
+    };
+}
+
 function localTimestamp(hours: number, minutes: number): number {
     return new Date(2024, 2, 9, hours, minutes, 0, 0).getTime();
 }
@@ -36,14 +72,7 @@ describe('branch runner', () => {
 
     function buildSeed(overrides: Partial<ReplayRuntimeSeed> = {}): ReplayRuntimeSeed {
         return {
-            history: [],
-            history24: [],
-            currentTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
-            basalprofile: [
-                { minutes: 0, rate: 0.9 },
-                { minutes: 360, rate: 1.2 },
-                { minutes: 480, rate: 0.7 },
-            ],
+            checkpoint: buildSeedCheckpoint(localTimestamp(6, 0)),
             profile: {
                 basalprofile: [
                     { minutes: 0, rate: 0.9 },
@@ -70,6 +99,11 @@ describe('branch runner', () => {
                     date: localTimestamp(6, 0),
                 },
                 history: [],
+            },
+            insulin: {
+                history: [],
+                history24: [],
+                currentTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
             },
             meals: {
                 carbs: 0,
@@ -172,7 +206,13 @@ describe('branch runner', () => {
             throw new Error('expected exact replay support');
         }
         const seeded = parsed.replayRuntime.contract.seed;
-        const state = createInitialBranchState({ ...seeded, currentTemp: { temp: 'absolute', duration: 0, rate: 9, minutesrunning: 0 } });
+        const state = createInitialBranchState({
+            ...seeded,
+            insulin: {
+                ...seeded.insulin,
+                currentTemp: { temp: 'absolute', duration: 0, rate: 9, minutesrunning: 0 },
+            },
+        });
         const primedState = applyTimelineEntriesToState(state, timeline.loopControlledEntries.filter((entry) => entry.time === frame.timestamp), frame.input.profile);
 
         const output = runBranchFrame({
@@ -185,7 +225,7 @@ describe('branch runner', () => {
             mode: 'original',
         });
 
-        expect(output.state.treatmentStore.length).toBeGreaterThanOrEqual(seeded.history.length);
+        expect(output.state.treatmentStore.length).toBeGreaterThanOrEqual(seeded.insulin.history.length);
         expect(output.state.treatmentStore.length).toBeGreaterThan(0);
         expect(output.state.activeTemp?.rate).toBe(1.25);
     });
@@ -209,7 +249,11 @@ describe('branch runner', () => {
         const currentTime = localTimestamp(6, 45);
         const frame = buildFrame(currentTime, 0.95);
         const state = createInitialBranchState(buildSeed({
-            history: [{ eventType: 'Temp Basal', rate: 1.4, duration: 30, timestamp: new Date(localTimestamp(6, 0)).toISOString() }],
+            insulin: {
+                history: [{ eventType: 'Temp Basal', rate: 1.4, duration: 30, timestamp: new Date(localTimestamp(6, 0)).toISOString() }],
+                history24: [],
+                currentTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
+            },
         }));
 
         const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
@@ -231,8 +275,22 @@ describe('branch runner', () => {
         } as any;
 
         const state = createInitialBranchState(buildSeed({
-            currentTemp: { temp: 'absolute', duration: 0, rate: 0.8, minutesrunning: 0 },
-            basalprofile: [{ minutes: 0, rate: 0.8 }],
+            insulin: {
+                history: [],
+                history24: [],
+                currentTemp: { temp: 'absolute', duration: 0, rate: 0.8, minutesrunning: 0 },
+            },
+            profile: {
+                basalprofile: [{ minutes: 0, rate: 0.8 }],
+                current_basal: 0.95,
+                target_bg: 100,
+                min_bg: 90,
+                max_bg: 110,
+                sens: 45,
+                carb_ratio: 9,
+                dia: 9,
+                profile: { target_bg: 100, sens: 45 },
+            },
         }));
 
         const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
@@ -295,7 +353,11 @@ describe('branch runner', () => {
         const frame = buildFrame(currentTime, 0.95);
         const state = {
             ...createInitialBranchState(buildSeed({
-                currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                insulin: {
+                    history: [],
+                    history24: [],
+                    currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                },
             })),
             lastProcessedTime: currentTime,
             activeTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
@@ -331,7 +393,11 @@ describe('branch runner', () => {
         const frame = buildFrame(currentTime, 0.95);
         const state = {
             ...createInitialBranchState(buildSeed({
-                currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                insulin: {
+                    history: [],
+                    history24: [],
+                    currentTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
+                },
             })),
             lastProcessedTime: currentTime,
             activeTemp: { temp: 'absolute', duration: 0, rate: 0, minutesrunning: 0 },
@@ -363,7 +429,7 @@ describe('branch runner', () => {
         }
 
         const footprint = snapshotReplayStateFootprint(createInitialBranchState(parsed.replayRuntime.contract.seed));
-        expect(footprint.treatmentStoreCount).toBe(parsed.replayRuntime.contract.seed.history.length);
+        expect(footprint.treatmentStoreCount).toBe(parsed.replayRuntime.contract.seed.insulin.history.length);
         expect(footprint.appliedTreatmentCount).toBe(0);
         expect(footprint.validationCount).toBe(0);
         expect(footprint.glucoseSampleCount).toBe(0);

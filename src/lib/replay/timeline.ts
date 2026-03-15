@@ -156,6 +156,18 @@ export function buildCanonicalReplayTimeline(parsedLog: ParsedAnalysisLog): Repl
     const runtimeLoopEvents = parsedLog.replayRuntime.mode === 'exact_replay_supported'
         ? parsedLog.replayRuntime.contract.loopEvents
         : [];
+    return buildReplayTimelineFromLoopEvents(parsedLog, runtimeLoopEvents);
+}
+
+/**
+ * Checkpoint validation needs the parsed supported loop history even when runtime exact
+ * replay is downgraded for unrelated reasons.
+ */
+export function buildReplayTimelineFromLoopEvents(
+    parsedLog: ParsedAnalysisLog,
+    loopEvents: readonly ReplayRuntimeSupportedLoopEvent[],
+): ReplayTimeline {
+    const runtimeLoopEvents = [...loopEvents];
 
     const loopControlledEntries = runtimeLoopEvents.map(toTreatmentEntry);
     const fixedNonLoopEntries = parsedLog.fixedEvents.map(toFixedNonLoopEntry);

@@ -1,15 +1,19 @@
 import type {
+    AutoISFProfile,
     ParsedAnalysisLog,
+    CurrentTemp,
     ReplayCheckpointComparisonKind,
     ReplayCheckpointValidation,
     ReplayDiagnostic,
+    ReplayRuntimeSupportedLoopEvent,
     ReplayRuntimeSeed,
     ReplayRuntimeUnsupportedReason,
     ReplaySeedCheckpoint,
     ReplaySupportedRange,
 } from '../types';
 import { buildCheckpointRuntimeSnapshot } from './branchRunner';
-import { buildCanonicalReplayTimeline } from './timeline';
+import { buildNeutralCurrentTemp, buildRuntimeSeedFromCheckpoint, canonicalizeSeededCurrentTemp } from '../replayHistory';
+import { buildReplayTimelineFromLoopEvents } from './timeline';
 
 const CONTINUITY_REASON_REQUIRES_SPLIT = new Set([
     'app_restart',
@@ -75,6 +79,7 @@ function sortCheckpoints(checkpoints: readonly ReplaySeedCheckpoint[]): ReplaySe
     });
 }
 
+
 export function buildEarlyContinuityRanges(parsedLog: ParsedAnalysisLog): ReplaySupportedRange[] {
     const baseRange = parsedLog.logicalRanges[0];
     const baselineRange = parsedLog.supportedRanges[0];
@@ -136,36 +141,7 @@ export function buildEarlyContinuityRanges(parsedLog: ParsedAnalysisLog): Replay
 }
 
 function buildRuntimeSeedForCheckpointValidation(parsedLog: ParsedAnalysisLog): ReplayRuntimeSeed | undefined {
-    const replaySeed = parsedLog.replaySeed;
-    const bootstrapSeed = parsedLog.bootstrapSeed;
-    if (!replaySeed?.currentTemp || !replaySeed.basalprofile?.length || !bootstrapSeed) {
-        return undefined;
-    }
-    if (bootstrapSeed.payload.insulin.activeExtendedBolus) {
-        return undefined;
-    }
-
-    return {
-        history: replaySeed.history,
-        history24: replaySeed.history24,
-        currentTemp: replaySeed.currentTemp,
-        basalprofile: replaySeed.basalprofile,
-        profile: bootstrapSeed.payload.profile,
-        glucose: {
-            ...bootstrapSeed.payload.glucose,
-            history: bootstrapSeed.payload.glucose.history ?? [],
-        },
-        meals: {
-            ...bootstrapSeed.payload.meals,
-            entries: bootstrapSeed.payload.meals.entries ?? [],
-        },
-        tempTargets: {
-            active: bootstrapSeed.payload.tempTargets.active,
-            history: bootstrapSeed.payload.tempTargets.history ?? [],
-        },
-        runningMode: bootstrapSeed.payload.runningMode,
-        source: replaySeed.source,
-    };
+    return buildRuntimeSeedFromCheckpoint(parsedLog.bootstrapSeed).seed;
 }
 
 function createCheckpointDiagnostic(
@@ -187,14 +163,23 @@ function createCheckpointDiagnostic(
 }
 
 function compareActiveTemp(checkpoint: ReplaySeedCheckpoint, replayedState: ReturnType<typeof buildCheckpointRuntimeSnapshot>): ReplayDiagnostic | undefined {
-    const checkpointTemp = checkpoint.payload.insulin.currentTemp;
+    const checkpointTemp = canonicalizeSemanticCurrentTemp(
+        canonicalizeCheckpointCurrentTemp(checkpoint),
+        checkpoint.payload.profile,
+        checkpoint.timestamp,
+    );
     if (!checkpointTemp) {
         return undefined;
     }
 
-    const tempMatches = checkpointTemp.duration === replayedState.activeTemp.duration
-        && checkpointTemp.rate === replayedState.activeTemp.rate
-        && checkpointTemp.temp === replayedState.activeTemp.temp;
+    const replayedTemp = canonicalizeSemanticCurrentTemp(
+        replayedState.activeTemp,
+        replayedState.effectiveProfile,
+        checkpoint.timestamp,
+    ) ?? replayedState.activeTemp;
+    const tempMatches = checkpointTemp.duration === replayedTemp.duration
+        && checkpointTemp.rate === replayedTemp.rate
+        && checkpointTemp.temp === replayedTemp.temp;
     if (tempMatches) {
         return undefined;
     }
@@ -202,8 +187,42 @@ function compareActiveTemp(checkpoint: ReplaySeedCheckpoint, replayedState: Retu
     return createCheckpointDiagnostic(
         checkpoint,
         'checkpoint_temp_conflict',
-        `Checkpoint active temp conflicts at ${new Date(checkpoint.timestamp).toISOString()}: expected rate ${checkpointTemp.rate} for ${checkpointTemp.duration}m, replayed ${replayedState.activeTemp.rate} for ${replayedState.activeTemp.duration}m.`,
+        `Checkpoint active temp conflicts at ${new Date(checkpoint.timestamp).toISOString()}: expected rate ${checkpointTemp.rate} for ${checkpointTemp.duration}m, replayed ${replayedTemp.rate} for ${replayedTemp.duration}m.`,
     );
+}
+
+/**
+ * Checkpoint comparisons care about insulin semantics, not whether a neutral temp is
+ * represented as an explicit temp command or as no active temp at all. Canonicalize
+ * rate-equal-to-schedule temps so continuity checks only flag real insulin drift.
+ */
+function canonicalizeSemanticCurrentTemp(
+    currentTemp: CurrentTemp | undefined,
+    profile: { basalprofile: AutoISFProfile['basalprofile']; current_basal: AutoISFProfile['current_basal'] },
+    timestamp: number,
+): CurrentTemp | undefined {
+    if (!currentTemp) {
+        return undefined;
+    }
+
+    const neutralTemp = buildNeutralCurrentTemp({
+        basalprofile: profile.basalprofile,
+        current_basal: profile.current_basal,
+    } as AutoISFProfile, timestamp, profile.basalprofile);
+
+    if (currentTemp.temp === neutralTemp.temp && currentTemp.rate === neutralTemp.rate) {
+        return neutralTemp;
+    }
+
+    return currentTemp;
+}
+
+function canonicalizeCheckpointCurrentTemp(checkpoint: ReplaySeedCheckpoint): CurrentTemp | undefined {
+    return canonicalizeSeededCurrentTemp(checkpoint.payload.insulin.currentTemp, {
+        basalprofile: checkpoint.payload.profile.basalprofile,
+        currentBasal: checkpoint.payload.profile.current_basal,
+        targetTime: checkpoint.timestamp,
+    }).currentTemp;
 }
 
 function buildProfileComparisonValue(checkpoint: ReplaySeedCheckpoint): string {
@@ -264,6 +283,73 @@ function compareActiveExtendedBolus(checkpoint: ReplaySeedCheckpoint): ReplayDia
         checkpoint,
         'checkpoint_extended_bolus_conflict',
         `Checkpoint active extended bolus cannot be validated exactly at ${new Date(checkpoint.timestamp).toISOString()}; runtime snapshot support remains conservative and downgrades later ranges.`,
+    );
+}
+
+function hasResolvedExtendedBolusByCheckpoint(
+    parsedLog: ParsedAnalysisLog,
+    checkpoint: ReplaySeedCheckpoint,
+): boolean {
+    const checkpointActiveExtendedBolus = checkpoint.payload.insulin.activeExtendedBolus;
+    if (!checkpointActiveExtendedBolus?.entityId) {
+        return false;
+    }
+
+    return parsedLog.loopEvents.some((event) => event.kind === 'extended_bolus'
+        && (event.entityId === checkpointActiveExtendedBolus.entityId
+            || event.targetEntityId === checkpointActiveExtendedBolus.entityId)
+        && event.timestamp <= checkpoint.timestamp
+        && event.lifecycle !== 'active');
+}
+
+function shouldSuppressExtendedBolusConflict(
+    parsedLog: ParsedAnalysisLog,
+    checkpoint: ReplaySeedCheckpoint,
+): boolean {
+    return !checkpoint.payload.insulin.activeExtendedBolus
+        && hasResolvedExtendedBolusByCheckpoint(parsedLog, checkpoint);
+}
+
+function compareOmittedActiveExtendedBolus(
+    checkpoint: ReplaySeedCheckpoint,
+    parsedLog: ParsedAnalysisLog,
+): ReplayDiagnostic | undefined {
+    const bootstrapActiveExtendedBolus = parsedLog.bootstrapSeed?.payload.insulin.activeExtendedBolus;
+    const checkpointActiveExtendedBolus = checkpoint.payload.insulin.activeExtendedBolus;
+    if (!bootstrapActiveExtendedBolus || checkpointActiveExtendedBolus) {
+        return undefined;
+    }
+
+    const bootstrapEntityId = bootstrapActiveExtendedBolus.entityId;
+    if (!bootstrapEntityId) {
+        return createCheckpointDiagnostic(
+            checkpoint,
+            'checkpoint_extended_bolus_conflict',
+            `Checkpoint active extended bolus state is omitted at ${new Date(checkpoint.timestamp).toISOString()}; continuity remains validation-only until runtime snapshots model that state exactly.`,
+        );
+    }
+
+    const bootstrapEndTime = bootstrapActiveExtendedBolus.startTime + (bootstrapActiveExtendedBolus.duration * 60_000);
+    let effectiveEndTime = bootstrapEndTime;
+    const relevantTopLevelEvents = parsedLog.loopEvents.filter((event) => event.kind === 'extended_bolus'
+        && (event.entityId === bootstrapEntityId
+            || event.targetEntityId === bootstrapEntityId)
+        && event.timestamp <= checkpoint.timestamp);
+
+    for (const event of relevantTopLevelEvents) {
+        if (event.lifecycle !== 'active') {
+            effectiveEndTime = Math.min(effectiveEndTime, event.timestamp);
+        }
+    }
+
+    if (checkpoint.timestamp >= effectiveEndTime) {
+        return undefined;
+    }
+
+    return createCheckpointDiagnostic(
+        checkpoint,
+        'checkpoint_extended_bolus_conflict',
+        `Checkpoint active extended bolus state is omitted at ${new Date(checkpoint.timestamp).toISOString()}; continuity remains validation-only until runtime snapshots model that state exactly.`,
     );
 }
 
@@ -358,15 +444,27 @@ export function collectSemanticCheckpointValidations(parsedLog: ParsedAnalysisLo
         return [];
     }
 
-    const timeline = buildCanonicalReplayTimeline(parsedLog);
+    // Checkpoint replay must use the same active-only loop stream as exact runtime replay.
+    // Replaying cancelled or invalidated dosing here fabricates insulin state that never
+    // exists in the admitted runtime contract and creates false checkpoint conflicts.
+    const validationLoopEvents: ReplayRuntimeSupportedLoopEvent[] = parsedLog.loopEvents.filter((event): event is ReplayRuntimeSupportedLoopEvent => {
+        return (event.kind === 'bolus' || event.kind === 'temp_basal') && event.lifecycle === 'active';
+    });
+    const timeline = buildReplayTimelineFromLoopEvents(parsedLog, validationLoopEvents);
 
     return sortCheckpoints(parsedLog.checkpointSeeds).map((checkpoint) => {
         const replayedState = buildCheckpointRuntimeSnapshot(runtimeSeed, timeline, checkpoint.timestamp);
-        const conflictDiagnostics = CHECKPOINT_COMPARATORS
+        const suppressCheckpointExtendedBolusConflict = shouldSuppressExtendedBolusConflict(parsedLog, checkpoint);
+        const conflictDiagnostics = [compareOmittedActiveExtendedBolus(checkpoint, parsedLog)]
+            .flatMap((diagnostic) => diagnostic ? [diagnostic] : [])
+            .concat(CHECKPOINT_COMPARATORS
             .flatMap(({ compare }) => {
+                if (compare === compareActiveExtendedBolus && suppressCheckpointExtendedBolusConflict) {
+                    return [];
+                }
                 const diagnostic = compare(checkpoint, replayedState);
                 return diagnostic ? [diagnostic] : [];
-            });
+            }));
 
         return {
             checkpointTimestamp: checkpoint.timestamp,

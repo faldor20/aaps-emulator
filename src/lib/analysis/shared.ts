@@ -27,9 +27,8 @@ import type {
     ReplayEventBucket,
     ReplayEventProvenance,
     ReplayHistoryItem,
-    ReplayImportDiagnostics,
     ReplayLogicalRange,
-    ReplaySeed,
+    CanonicalizedSeedSectionsV3,
     ReplaySeedCheckpoint,
     ReplaySupportedRange,
 } from '../types';
@@ -51,15 +50,6 @@ export type RecordLocation = {
     sourceOrder: number;
 };
 
-export type CanonicalReplaySeed = {
-    canonicalHistoryEvents: ReplayCanonicalEvent[];
-    canonicalHistory24Events: ReplayCanonicalEvent[];
-    currentTemp?: CurrentTemp;
-    currentTempHasSafeAnchor: boolean;
-    basalprofile?: BasalRate[];
-    source?: string;
-};
-
 export type AnalysisParseAccumulator = {
     steps: DetermineBasalData[];
     frames: ParsedAnalysisLog['frames'];
@@ -69,7 +59,7 @@ export type AnalysisParseAccumulator = {
     fixedEvents: ReplayCanonicalFixedEvent[];
     glucoseEvents: ReplayCanonicalGlucoseEvent[];
     pumpEnactEvents: ReplayCanonicalPumpEnactEvent[];
-    seed: CanonicalReplaySeed;
+    seed: CanonicalizedSeedSectionsV3;
     replaySeedRecordCount: number;
     lastFrameIndex: number;
     bootstrapSeed?: ReplaySeedCheckpoint;
@@ -95,9 +85,14 @@ export function createEmptyAccumulator(): AnalysisParseAccumulator {
         glucoseEvents: [],
         pumpEnactEvents: [],
         seed: {
-            canonicalHistoryEvents: [],
-            canonicalHistory24Events: [],
-            currentTempHasSafeAnchor: true,
+            insulin: {
+                history: [],
+                history24: [],
+                canonicalHistoryEvents: [],
+                canonicalHistory24Events: [],
+                currentTempHasSafeAnchor: true,
+            },
+            profile: {},
         },
         replaySeedRecordCount: 0,
         lastFrameIndex: -1,
@@ -200,67 +195,6 @@ export function normalizeDetermineBasalOutcome(result: Record<string, unknown>, 
     };
 }
 
-function normalizeCanonicalReplayHistoryList(
-    items: ReplayHistoryItem[],
-    bucket: ReplayEventBucket,
-    record: { event: 'replay.seed'; timestamp: number; schemaVersion?: number },
-    location: RecordLocation,
-    source: string,
-    context: ParseContext,
-): ReplayCanonicalEvent[] {
-    const canonicalEvents: ReplayCanonicalEvent[] = [];
-
-    items.forEach((item, index) => {
-        const provenance = createProvenance(record, location, bucket === 'seed.history' ? 'replay.seed.history' : 'replay.seed.history24', source);
-        const event = normalizeReplayHistoryItem(item, bucket, provenance);
-        if (!event) {
-            const diagnosticKey = [record.event, bucket, location.sourceName, location.line, index].join('|');
-            if (context.invalidSeedHistoryDiagnostics.has(diagnosticKey)) {
-                return;
-            }
-
-            context.invalidSeedHistoryDiagnostics.add(diagnosticKey);
-            pushDiagnostic(context, {
-                code: 'invalid_replay_seed_history_item',
-                message: `Dropped invalid ${bucket} replay event at index ${index}.`,
-                severity: 'warning',
-                ...location,
-                event: record.event,
-                source,
-            });
-            return;
-        }
-
-        canonicalEvents.push(event);
-    });
-
-    return canonicalEvents;
-}
-
-function normalizeReplayHistoryItem(
-    item: ReplayHistoryItem,
-    bucket: ReplayEventBucket,
-    provenance: ReplayEventProvenance,
-): ReplayCanonicalEvent | undefined {
-    if ('eventType' in item) {
-        return createCanonicalTempBasalEvent({
-            rate: item.rate,
-            duration: item.duration,
-            timestamp: item.timestamp,
-            bucket,
-            provenance,
-        });
-    }
-
-    return createCanonicalBolusEvent({
-        amount: item.amount,
-        timestamp: item.timestamp,
-        createdAt: item.created_at,
-        bucket,
-        provenance,
-    });
-}
-
 export function finalizeCanonicalEvents(canonicalEvents: ReplayCanonicalEvent[]): ReplayCanonicalEvent[] {
     const seen = new Set<string>();
 
@@ -323,7 +257,7 @@ function buildCanonicalEventPayloadFingerprint(event: IdentityAwareCanonicalEven
     return stableStringify(value);
 }
 
-function buildCanonicalEventIdentityKey(event: IdentityAwareCanonicalEvent): string | undefined {
+export function buildCanonicalEventIdentityKey(event: IdentityAwareCanonicalEvent): string | undefined {
     const identityRef = event.targetEntityId ?? event.entityId;
     if (!identityRef) {
         return undefined;
@@ -428,86 +362,6 @@ export function collectCanonicalOverlapDiagnostics(events: readonly IdentityAwar
     return diagnostics;
 }
 
-export function buildFinalReplaySeed(input: {
-    canonicalHistoryEvents: ReplayCanonicalEvent[];
-    canonicalHistory24Events: ReplayCanonicalEvent[];
-    canonicalTopLevelEvents: ReplayCanonicalEvent[];
-    currentTemp?: CurrentTemp;
-    currentTempHasSafeAnchor: boolean;
-    basalprofile?: BasalRate[];
-    source: string;
-    diagnostics: ReplayDiagnostic[];
-    firstFrameTime?: number;
-}): ReplaySeed & { canonicalEvents: ReplayCanonicalEvent[] } {
-    const canonicalEvents = finalizeCanonicalEvents([
-        ...input.canonicalHistoryEvents,
-        ...input.canonicalHistory24Events,
-        ...input.canonicalTopLevelEvents,
-    ]);
-    const history = canonicalEvents
-        .filter((event) => event.bucket === 'seed.history' && event.includedInMergedHistory)
-        .map((event) => event.historyItem);
-    const history24 = canonicalEvents
-        .filter((event) => event.bucket === 'seed.history24' && event.includedInMergedHistory)
-        .map((event) => event.historyItem);
-    const currentTempHasSafeAnchor = hasSafeCurrentTempAnchor(
-        input.currentTemp,
-        input.currentTempHasSafeAnchor,
-        canonicalEvents,
-        input.firstFrameTime,
-    );
-
-    return {
-        history: mergeReplayHistorySorted([], history),
-        history24: mergeReplayHistorySorted([], history24),
-        currentTemp: input.currentTemp,
-        basalprofile: input.basalprofile,
-        source: input.source,
-        diagnostics: buildImportDiagnostics({
-            historyCount: history.length,
-            history24Count: history24.length,
-            hasBasalProfile: Boolean(input.basalprofile?.length),
-            hasCurrentTemp: Boolean(input.currentTemp),
-            currentTempHasSafeAnchor,
-            canonicalEvents,
-            diagnostics: input.diagnostics,
-        }),
-        canonicalEvents,
-    };
-}
-
-function buildImportDiagnostics(input: {
-    historyCount: number;
-    history24Count: number;
-    hasBasalProfile: boolean;
-    hasCurrentTemp: boolean;
-    currentTempHasSafeAnchor: boolean;
-    canonicalEvents: ReplayCanonicalEvent[];
-    diagnostics: ReplayDiagnostic[];
-}): ReplayImportDiagnostics {
-    const missing: string[] = [];
-    if (input.historyCount === 0) {
-        missing.push('seed_history');
-    }
-    if (input.history24Count === 0) {
-        missing.push('history24');
-    }
-    if (!input.hasBasalProfile) {
-        missing.push('basalprofile');
-    }
-    if (input.hasCurrentTemp && !input.currentTempHasSafeAnchor) {
-        missing.push('current_temp_anchor');
-    }
-
-    return {
-        missing,
-        warnings: input.diagnostics.filter((diagnostic) => diagnostic.severity === 'warning').map((diagnostic) => diagnostic.message),
-        dedupedEvents: input.canonicalEvents.filter((event) => event.dedupeStatus === 'duplicate').length,
-        invalidEvents: input.diagnostics.filter((diagnostic) => diagnostic.code.startsWith('invalid_')).length,
-        currentTempHasSafeAnchor: input.currentTempHasSafeAnchor,
-    };
-}
-
 function getBucketPrecedence(bucket: ReplayEventBucket): number {
     if (bucket === 'seed.history') {
         return 0;
@@ -524,12 +378,16 @@ export function getCoverageState(present: boolean): ReplayCoverageState {
     return present ? 'complete' : 'missing';
 }
 
-export function getCurrentTempState(replaySeed: ReplaySeed | undefined): ReplayCoverageState {
-    if (!replaySeed?.currentTemp) {
+/**
+ * Coverage reporting still relies on the canonicalized bootstrap temp state because
+ * it carries the parser's safe-anchor decision used by runtime gating today.
+ */
+export function getCurrentTempState(seedSections: CanonicalizedSeedSectionsV3 | undefined): ReplayCoverageState {
+    if (!seedSections?.insulin.currentTemp) {
         return 'missing';
     }
 
-    return replaySeed.diagnostics.currentTempHasSafeAnchor ? 'complete' : 'partial';
+    return seedSections.insulin.currentTempHasSafeAnchor ? 'complete' : 'partial';
 }
 
 function hasSafeCurrentTempAnchor(

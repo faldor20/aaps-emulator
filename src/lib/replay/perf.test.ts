@@ -5,7 +5,7 @@ import seededExactLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw'
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport } from './validation';
-import { assertBoundedReplayStateGrowth, compareReplayPerfToBaseline } from './perf';
+import { assertBoundedReplayStateGrowth, compareReplayPerfToBaseline, summarizeReplayStateGrowth } from './perf';
 
 const insulinConfig = {
     dia: 9,
@@ -42,6 +42,19 @@ describe('replay performance and growth guards', () => {
         expect(growth.frameCount).toBe(parsed.frames.length);
         expect(growth.executedEmulatedFrameCount).toBeGreaterThanOrEqual(0);
         expect(growth.executedEmulatedFrameCount).toBeLessThanOrEqual(parsed.frames.length);
+    });
+
+    it('derives the original treatment bound from nested insulin seed history', () => {
+        const parsed = parseLog(seededExactLog);
+        const results = runReplayEmulation(parsed, insulinConfig);
+        const summary = summarizeReplayStateGrowth(results);
+
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        const nestedHistoryBound = parsed.replayRuntime.contract.seed.insulin.history.length + parsed.replayRuntime.contract.loopEvents.length;
+        expect(summary.maxOriginalTreatmentStoreCount).toBeLessThanOrEqual(nestedHistoryBound);
     });
 
     it('requires an explicit baseline refresh on machine mismatch', () => {

@@ -24,6 +24,14 @@ describe('replay validation reporting', () => {
         expect(report.runtime.mode).toBe('exact_replay_supported');
         expect(report.summary.parityStatus).toBe('drift_detected');
         expect(report.sections.runtimeUnsupported).toEqual([]);
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.insulin.currentTemp).toEqual(
+            parsed.bootstrapSeed?.payload.insulin.currentTemp,
+        );
+        expect(parsed.replayRuntime.contract.checkpoints).toEqual(parsed.checkpointSeeds);
     });
 
     it('downgrades foundational v3 logs that include unsupported runtime families', () => {
@@ -46,8 +54,8 @@ describe('replay validation reporting', () => {
         expect(report.summary.parityStatus).toBe('runtime_unsupported');
         expect(report.sections.runtimeUnsupported.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_replay_unsupported',
-            'missing_seed_history24',
-            'missing_seed_basalprofile',
+            'missing_seed_insulin_history24h',
+            'missing_seed_profile_basal_schedule',
             'insufficient_v3_coverage',
         ]));
         expect(summarizeValidationWarnings(report)).toContain('Runtime replay did not execute for this log.');
