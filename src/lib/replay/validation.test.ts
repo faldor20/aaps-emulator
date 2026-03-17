@@ -5,6 +5,7 @@ import seededExactLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw'
 import tempBasalLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
+import { compareLoggedAndReplayed } from './branchComparison';
 import { buildReplayValidationReport, summarizeValidationWarnings } from './validation';
 
 const insulinConfig = {
@@ -155,6 +156,31 @@ describe('replay validation reporting', () => {
         const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
 
         expect(report.sections.checkpointContinuity.map((warning) => warning.code)).not.toContain('checkpoint_temp_conflict');
+    });
+
+    it('accepts current_basal drift at the 0.01 tolerance boundary', () => {
+        const validation = compareLoggedAndReplayed(
+            { bg: 100 },
+            { bg: 100 } as any,
+            1.2,
+            1.21,
+        );
+
+        expect(validation.matched).toBe(true);
+        expect(validation.deltas.currentBasal).toBeUndefined();
+    });
+
+    it('fails current_basal drift just beyond the 0.01 tolerance boundary', () => {
+        const validation = compareLoggedAndReplayed(
+            { bg: 100 },
+            { bg: 100 } as any,
+            1.2,
+            1.211,
+        );
+
+        expect(validation.matched).toBe(false);
+        expect(validation.deltas.currentBasal).toBeCloseTo(0.011, 6);
+        expect(validation.reasons.some((reason) => reason.includes('currentBasal'))).toBe(true);
     });
 
     it('surfaces replay support notes about current emulator limits', () => {

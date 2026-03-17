@@ -483,4 +483,20 @@ describe('runReplayEmulation', () => {
         expect(new Set(emulatedBgValues).size).toBeGreaterThan(1);
         expect(emulatedBasalValues.some((value) => value > 0)).toBe(true);
     });
+
+    it('restarts emulation from the selected frame state instead of inheriting earlier replay state', () => {
+        const parsed = parseLog(analysisV3Log);
+        const startIndex = 3;
+        const startFrame = parsed.frames[startIndex];
+        const results = runReplayEmulation(parsed, insulinConfig, startFrame.input.currentTime, {});
+        const selectedRow = results[startIndex];
+
+        expect(selectedRow.emulated).toBeDefined();
+        expect(selectedRow.og.currentTime.getTime()).toBe(startFrame.input.currentTime);
+        expect(selectedRow.emulated?.glucoseStatus?.glucose).toBe(startFrame.input.glucoseStatus.glucose);
+        expect(selectedRow.logged?.glucoseStatus.glucose).toBe(startFrame.input.glucoseStatus.glucose);
+        expect(selectedRow.logged?.result).toBe(startFrame.loggedResult);
+        expect(selectedRow.logged?.currentTime.getTime()).toBe(startFrame.input.currentTime);
+        expect(results[startIndex - 1].emulated).toBeUndefined();
+    });
 });

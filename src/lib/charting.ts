@@ -5,6 +5,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 
 import type { BolusData, ChartData, EmulationResult } from './types.ts';
 import { parseAutoISFFactors } from './aaps/autoisfFactors';
+import { convert_bg } from './aaps/determineBasal';
 import type { ECMouseEvent } from './charts/events.ts';
 import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
 import { activePredictionComparison, bgDisplayMax, overriddenStep, results, steps } from './mainState';
@@ -44,6 +45,31 @@ function buildEmulatedSmbDataset(results: readonly EmulationResult[]) {
         }));
 }
 
+function convertLoggedValue(value: number | undefined, outUnits: string | undefined) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return undefined;
+    }
+
+    return convert_bg(value, { out_units: outUnits } as never);
+}
+
+function buildEmulatedBolusDataset(results: readonly EmulationResult[]) {
+    return results
+        .filter((result) => typeof result.emulated?.units === 'number' && result.emulated.units > 0)
+        .map((result) => ({
+            time: new Date(result.emulated!.deliverAt).toISOString(),
+            units: result.emulated!.units,
+        }));
+}
+
+function emulatedBolusDataset(results: readonly EmulationResult[]): DatasetOption {
+    return {
+        dimensions: ['time', { name: 'units', type: 'number' }],
+        id: 'emulated-bolus-data',
+        source: buildEmulatedBolusDataset(results),
+    };
+}
+
 function emulatedSmbDataset(results: readonly EmulationResult[]): DatasetOption {
     return {
         dimensions: ['time', { name: 'units', type: 'number' }],
@@ -78,10 +104,36 @@ function emulatedSmbSeries(): SeriesOption {
     };
 }
 
+function emulatedBolusSeries(): SeriesOption {
+    return {
+        id: 'emulated-bolus-series',
+        name: 'Emulated Bolus',
+        type: 'scatter',
+        symbol: 'square',
+        color: '#1d4ed8',
+        symbolSize: function (data: any) {
+            return Math.min(20, 5 + data.units * 5);
+        },
+        encode: {
+            x: 'time',
+            y: 'units',
+        },
+        yAxisId: 'units',
+        datasetId: 'emulated-bolus-data',
+        z: 101,
+        label: {
+            show: true,
+            formatter: '{@units} U',
+            position: 'bottom',
+            color: '#1d4ed8',
+        }
+    };
+}
+
 function setAdjustedSmbs(chart:EChartsType,results: readonly EmulationResult[]) {
     chart.setOption({
-        dataset: [emulatedSmbDataset(results)],
-        series: [emulatedSmbSeries()]
+        dataset: [emulatedSmbDataset(results), emulatedBolusDataset(results)],
+        series: [emulatedSmbSeries(), emulatedBolusSeries()]
     });
 }
 
@@ -189,9 +241,11 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
     chartResultData = results.map((r) => {
         const ogFactors = parseAutoISFFactors(r.og.autoISF_msg ?? '');
         const emFactors = r.emulated ? parseAutoISFFactors(r.emulated.autoISF_msg ?? '') : undefined;
-        const observedBg = r.og.bg === 0 && r.og.glucoseStatus?.glucose !== undefined
-            ? r.og.glucoseStatus.glucose
-            : r.og.bg;
+        const observedBg = convertLoggedValue(r.logged?.result?.bg, r.logged?.outUnits)
+            ?? convertLoggedValue(r.logged?.glucoseStatus.glucose, r.logged?.outUnits)
+            ?? (r.og.bg === 0 && r.og.glucoseStatus?.glucose !== undefined
+                ? r.og.glucoseStatus.glucose
+                : r.og.bg);
         return {
             time: r.og.currentTime.toISOString(),
             bg: observedBg,
@@ -203,8 +257,8 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
             og_activity: r.og.insulin.activity,
             emulated_activity: r.emulated?.insulin.activity,
             activity_delta: r.derived?.activityDelta,
-            target: r.og.targetBG,
-            eventualBG: r.og.eventualBG,
+            target: convertLoggedValue(r.logged?.result?.targetBG, r.logged?.outUnits) ?? r.og.targetBG,
+            eventualBG: convertLoggedValue(r.logged?.result?.eventualBG, r.logged?.outUnits) ?? r.og.eventualBG,
             emulated_eventualBG: r.emulated?.eventualBG,
             bg_offset: r.derived?.bgOffset,
             og_variable_sens: r.og.variable_sens,
@@ -308,6 +362,9 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
             },
             {
                 ...emulatedSmbDataset(results),
+            },
+            {
+                ...emulatedBolusDataset(results),
             },
 
         ],
@@ -611,6 +668,8 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 }
             },
             emulatedSmbSeries()
+            ,
+            emulatedBolusSeries()
 
         ],
         dataZoom: [

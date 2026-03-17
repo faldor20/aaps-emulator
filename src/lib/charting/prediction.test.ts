@@ -142,6 +142,81 @@ describe('prediction overlays', () => {
         expect(series).toHaveLength(0);
     });
 
+    it('falls back to glucoseStatus glucose when branch bg is missing', () => {
+        const sparse = {
+            ...makeResult(),
+            og: {
+                ...makeResult().og,
+                bg: undefined,
+                glucoseStatus: {
+                    glucose: 123,
+                    noise: 0,
+                    delta: 1,
+                    short_avgdelta: 1,
+                    long_avgdelta: 1,
+                    date: new Date('2024-03-09T00:00:00Z').getTime(),
+                    dura_ISF_minutes: 0,
+                    dura_ISF_average: 0,
+                    useFSL1minuteRaw: false,
+                    parabola_fit_correlation: 0,
+                    parabola_fit_minutes: 0,
+                    parabola_fit_last_delta: 0,
+                    parabola_fit_next_delta: 0,
+                    parabola_fit_a0: 0,
+                    parabola_fit_a1: 0,
+                    parabola_fit_a2: 0,
+                    bg_acceleration: 0,
+                },
+            },
+        } satisfies EmulationResult;
+
+        const comparison = getPredictionComparison([sparse], new Date('2024-03-09T00:00:00Z'));
+
+        expect(comparison?.original.bg).toBe(123);
+    });
+
+    it('prefers logged original values for the viewer payload', () => {
+        const result = {
+            ...makeResult(),
+            logged: {
+                glucoseStatus: {
+                    glucose: 180,
+                    noise: 0,
+                    delta: 9,
+                    short_avgdelta: 7,
+                    long_avgdelta: 5,
+                    date: new Date('2024-03-09T00:00:00Z').getTime(),
+                    dura_ISF_minutes: 0,
+                    dura_ISF_average: 0,
+                    useFSL1minuteRaw: false,
+                    parabola_fit_correlation: 0,
+                    parabola_fit_minutes: 0,
+                    parabola_fit_last_delta: 0,
+                    parabola_fit_next_delta: 0,
+                    parabola_fit_a0: 0,
+                    parabola_fit_a1: 0,
+                    parabola_fit_a2: 0,
+                    bg_acceleration: 0,
+                },
+                result: {
+                    bg: 180,
+                    eventualBG: 200,
+                    targetBG: 100,
+                    reason: 'logged reason',
+                },
+                outUnits: 'mg/dL',
+                currentTime: new Date('2024-03-09T00:00:00Z'),
+            },
+        } satisfies EmulationResult;
+
+        const comparison = getPredictionComparison([result], new Date('2024-03-09T00:00:00Z'));
+
+        expect(comparison?.original.bg).toBe(180);
+        expect(comparison?.original.eventualBG).toBe(200);
+        expect(comparison?.original.targetBG).toBe(100);
+        expect(comparison?.original.reason).toContain('logged reason');
+    });
+
     it('toggles one active comparison timestamp', () => {
         const selection: PredictionSelectionState = { activeTimestamp: null };
 

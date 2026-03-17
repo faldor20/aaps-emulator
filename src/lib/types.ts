@@ -832,7 +832,7 @@ export type ReplayCheckpointRuntimeSnapshot = {
     activeTemp: CurrentTemp;
     activeTempTarget?: ReplayTempTargetStateV3;
     activeRunningMode?: ReplayRunningModeStateV3;
-    effectiveProfile: ReplayProfileSeedV3;
+    effectiveProfile: AutoISFProfile;
     activeProfileSwitch?: ReplaySharedProfileSwitchState;
     mealState: ReplaySharedMealState;
 }
@@ -1183,6 +1183,7 @@ export type ReplayTimeline = {
 export type BranchValidationDelta = {
     bg?: number;
     eventualBG?: number;
+    currentBasal?: number;
     iob?: number;
     rate?: number;
     duration?: number;
@@ -1193,6 +1194,7 @@ export type BranchValidationDelta = {
 export type BranchValidationTolerances = {
     bg: number;
     eventualBG: number;
+    currentBasal: number;
     iob: number;
     rate: number;
     duration: number;
@@ -1293,6 +1295,7 @@ export type ReplayValidationSummary = {
     meanAbsBgDelta: number;
     meanAbsEventualBgDelta: number;
     maxAbsEventualBgDelta: number;
+    maxAbsCurrentBasalDelta: number;
     maxAbsIobDelta: number;
     maxAbsRateDelta: number;
     maxAbsDurationDelta: number;
@@ -1339,12 +1342,6 @@ export type ReplaySharedGlucoseSample = {
     source?: string;
 }
 
-export type ReplaySharedEffectiveProfileState = {
-    entityId?: string;
-    startTime: number;
-    profileSnapshot: ReplayProfileSeedV3;
-}
-
 export type ReplaySharedProfileSwitchState = ReplayProfileSwitchSeedV3;
 
 export type ReplaySharedMealState = {
@@ -1362,7 +1359,10 @@ export type ReplaySharedMealState = {
 export type ReplaySharedState = {
     activeTempTarget?: ReplayTempTargetStateV3;
     activeRunningMode?: ReplayRunningModeStateV3;
-    activeEffectiveProfile?: ReplaySharedEffectiveProfileState;
+    activeProfile: ReplayProfileSeedV3;
+    lastNonTempProfile: ReplayProfileSeedV3;
+    activeProfileIsTemp: boolean;
+    activeProfileEventId?: string;
     activeProfileSwitch?: ReplaySharedProfileSwitchState;
     mealState: ReplaySharedMealState;
     glucoseSamples: ReplaySharedGlucoseSample[];
@@ -1418,12 +1418,19 @@ export type EmulationBranch = DetermineBasalResultWithTime & {
     replayFidelity: ReplayFidelity;
     validation?: BranchValidation;
     glucoseStatus?: GlucoseStatus;
+    currentBasal?: number;
 }
 
 export type EmulationResult = {
     og: EmulationBranch;
     emulated?: EmulationBranch;
     derived?: BgReplayState;
+    logged?: {
+        glucoseStatus: GlucoseStatus;
+        result?: LoggedDetermineBasalOutcome;
+        outUnits?: string;
+        currentTime: Date;
+    };
     fidelity: ReplayFidelity;
     diagnostics?: ReplayResultDiagnostics;
 }

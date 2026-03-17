@@ -322,7 +322,7 @@
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Target</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.branch.targetBG, 1)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.targetBG, 1)}</div>
                     </div>
                   </div>
 

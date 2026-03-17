@@ -3,6 +3,7 @@ import type { BranchValidation, BranchValidationDelta, BranchValidationTolerance
 export const BRANCH_VALIDATION_TOLERANCES: BranchValidationTolerances = {
     bg: 1,
     eventualBG: 1,
+    currentBasal: 0.01,
     iob: 0.05,
     rate: 0.05,
     duration: 0,
@@ -23,7 +24,7 @@ function compareField(
     }
 
     const delta = replayed - logged;
-    if (Math.abs(delta) > tolerance) {
+    if (Math.abs(delta) - tolerance > 1e-9) {
         deltas[name] = delta;
         reasons.push(`${name} drifted by ${delta.toFixed(2)}`);
     }
@@ -33,7 +34,12 @@ function compareField(
  * Compares one replayed determine-basal output to the logged result using the narrow
  * tolerances required for exact-parity assertions.
  */
-export function compareLoggedAndReplayed(logged: LoggedDetermineBasalOutcome | undefined, replayed: DetermineBasalResult): BranchValidation {
+export function compareLoggedAndReplayed(
+    logged: LoggedDetermineBasalOutcome | undefined,
+    replayed: DetermineBasalResult,
+    loggedCurrentBasal?: number,
+    replayedCurrentBasal?: number,
+): BranchValidation {
     if (!logged) {
         return {
             matched: true,
@@ -48,6 +54,7 @@ export function compareLoggedAndReplayed(logged: LoggedDetermineBasalOutcome | u
 
     compareField('bg', logged.bg, replayed.bg, BRANCH_VALIDATION_TOLERANCES.bg, deltas, reasons);
     compareField('eventualBG', logged.eventualBG, replayed.eventualBG, BRANCH_VALIDATION_TOLERANCES.eventualBG, deltas, reasons);
+    compareField('currentBasal', loggedCurrentBasal, replayedCurrentBasal, BRANCH_VALIDATION_TOLERANCES.currentBasal, deltas, reasons);
     compareField('iob', logged.IOB, replayed.IOB, BRANCH_VALIDATION_TOLERANCES.iob, deltas, reasons);
     compareField('rate', logged.rate, replayed.rate, BRANCH_VALIDATION_TOLERANCES.rate, deltas, reasons);
     compareField('duration', logged.duration, replayed.duration, BRANCH_VALIDATION_TOLERANCES.duration, deltas, reasons);

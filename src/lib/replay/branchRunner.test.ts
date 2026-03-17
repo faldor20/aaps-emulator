@@ -4,9 +4,11 @@ import seededLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import determineOnlyLog from '../fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
 import v3FoundationLog from '../fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import { parseLog } from '../readaapslog';
+import { branchGlucoseReplayMode } from './glucoseReplay';
 import type { ReplayFrame, ReplayFixedNonLoopEventEntry, ReplayEventProvenance, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
 import { buildCanonicalReplayTimeline } from './timeline';
 import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
+import { applyFixedEvent } from './sharedState';
 
 function buildSeedCheckpoint(timestamp: number) {
     return {
@@ -198,6 +200,84 @@ describe('branch runner', () => {
         };
     }
 
+    function buildProfileSwitchEntry(time: number, percentage: number, duration: number, lifecycle: 'active' | 'invalidated' = 'active'): ReplayFixedNonLoopEventEntry {
+        const provenance: ReplayEventProvenance = {
+            source: 'treatment.profile_switch',
+            rawEvent: '{}',
+            schemaVersion: 3,
+            line: 1,
+            ingestOrder: 0,
+            sourceName: 'test',
+            sourceOrder: 0,
+        };
+
+        return {
+            kind: 'fixed_non_loop_event',
+            time,
+            ingestOrder: 0,
+            source: 'treatment.profile_switch',
+            orderKey: `profile_switch|${time}|0`,
+            payload: {
+                family: 'fixed',
+                kind: 'profile_switch',
+                lifecycle,
+                entityId: 'ps-1',
+                timestamp: time,
+                timestampIso: new Date(time).toISOString(),
+                provenance,
+                startTime: time,
+                profileName: 'Workout',
+                percentage,
+                timeshift: 0,
+                duration,
+            },
+        };
+    }
+
+    function buildEffectiveProfileSwitchEntry(time: number, currentBasal: number, sens: number, lifecycle: 'active' | 'invalidated' = 'active'): ReplayFixedNonLoopEventEntry {
+        const provenance: ReplayEventProvenance = {
+            source: 'treatment.effective_profile_switch',
+            rawEvent: '{}',
+            schemaVersion: 3,
+            line: 1,
+            ingestOrder: 0,
+            sourceName: 'test',
+            sourceOrder: 0,
+        };
+
+        return {
+            kind: 'fixed_non_loop_event',
+            time,
+            ingestOrder: 0,
+            source: 'treatment.effective_profile_switch',
+            orderKey: `effective_profile_switch|${time}|0`,
+            payload: {
+                family: 'fixed',
+                kind: 'effective_profile_switch',
+                lifecycle,
+                entityId: 'eps-1',
+                timestamp: time,
+                timestampIso: new Date(time).toISOString(),
+                provenance,
+                startTime: time,
+                profileSnapshot: {
+                    basalprofile: [
+                        { minutes: 0, rate: currentBasal },
+                        { minutes: 360, rate: currentBasal + 0.2 },
+                    ],
+                    current_basal: currentBasal,
+                    target_bg: 100,
+                    min_bg: 90,
+                    max_bg: 110,
+                    sens,
+                    carb_ratio: 9,
+                    dia: 9,
+                    profile: { target_bg: 100, sens },
+                },
+            },
+        };
+    }
+
     it('derives current temp from replay history instead of frame snapshot', () => {
         const parsed = parseLog(seededLog);
         const timeline = buildCanonicalReplayTimeline(parsed);
@@ -298,9 +378,70 @@ describe('branch runner', () => {
         expect(step.currentTemp).toEqual({
             temp: 'absolute',
             duration: 0,
-            rate: 1.6,
+            rate: 0.8,
             minutesrunning: 0,
         });
+    });
+
+    it('applies active temporary profile switch scaling to current_basal and sens', () => {
+        const currentTime = localTimestamp(6, 30);
+        const frame = buildFrame(currentTime, 0.95);
+        let state = createInitialBranchState(buildSeed());
+
+        state.sharedState = applyFixedEvent(state.sharedState, buildProfileSwitchEntry(localTimestamp(6, 0), 150, 60).payload);
+        state.sharedState = applyFixedEvent(state.sharedState, buildEffectiveProfileSwitchEntry(localTimestamp(6, 0), 1.0, 40).payload);
+
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+
+        expect(step.profile.profile_percentage).toBe(150);
+        expect(step.profile.current_basal).toBe(1.8);
+        expect(step.profile.sens).toBe(60);
+    });
+
+    it('reverts expired temporary profile switch to the last non-temp profile', () => {
+        const currentTime = localTimestamp(7, 5);
+        const frame = buildFrame(currentTime, 0.95);
+        let state = createInitialBranchState(buildSeed());
+
+        state.sharedState = applyFixedEvent(state.sharedState, buildProfileSwitchEntry(localTimestamp(6, 0), 150, 60).payload);
+        state.sharedState = applyFixedEvent(state.sharedState, buildEffectiveProfileSwitchEntry(localTimestamp(6, 0), 1.0, 40).payload);
+
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+
+        expect(step.profile.profile_percentage).toBe(100);
+        expect(step.profile.current_basal).toBe(1.2);
+        expect(step.profile.sens).toBe(45);
+    });
+
+    it('invalidates temporary profile switch early and reverts before nominal expiry', () => {
+        const currentTime = localTimestamp(6, 35);
+        const frame = buildFrame(currentTime, 0.95);
+        let state = createInitialBranchState(buildSeed());
+
+        state.sharedState = applyFixedEvent(state.sharedState, buildProfileSwitchEntry(localTimestamp(6, 0), 150, 60).payload);
+        state.sharedState = applyFixedEvent(state.sharedState, buildEffectiveProfileSwitchEntry(localTimestamp(6, 0), 1.0, 40).payload);
+        state.sharedState = applyFixedEvent(state.sharedState, {
+            ...buildProfileSwitchEntry(localTimestamp(6, 20), 150, 60, 'invalidated').payload,
+            targetEntityId: 'ps-1',
+        });
+
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+
+        expect(step.profile.profile_percentage).toBe(100);
+        expect(step.profile.current_basal).toBe(1.2);
+        expect(step.profile.sens).toBe(45);
+    });
+
+    it('derives current_basal from the active effective profile schedule instead of the seed schedule', () => {
+        const currentTime = localTimestamp(6, 30);
+        const frame = buildFrame(currentTime, 0.95);
+        let state = createInitialBranchState(buildSeed());
+
+        state.sharedState = applyFixedEvent(state.sharedState, buildEffectiveProfileSwitchEntry(localTimestamp(6, 0), 1.3, 40).payload);
+
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+
+        expect(step.profile.current_basal).toBe(1.5);
     });
 
     it('uses the target timestamp schedule boundary when applying replay state updates', () => {
@@ -439,6 +580,37 @@ describe('branch runner', () => {
         const nextState = appendResultEvents(state, [buildBolusTimelineEntry(currentTime).payload.historyItem], frame.input.profile);
 
         expect(nextState.sharedState.mealState.lastBolusTime).toBe(currentTime);
+    });
+
+    it('can keep emulated parity frames on logged glucose input', () => {
+        const currentTime = localTimestamp(6, 50);
+        const frame = buildFrame(currentTime, 0.95);
+        const branch = runBranchFrame({
+            frame,
+            frameIndex: 0,
+            state: createInitialBranchState(buildSeed()),
+            timeline: emptyTimeline(),
+            insulinConfig,
+            fidelity: { level: 'exact', reasons: [], codes: [] },
+            mode: 'emulated',
+            useDerivedGlucoseInput: false,
+            glucoseStateOverride: {
+                samples: [],
+                mode: branchGlucoseReplayMode,
+                seeded: true,
+                approximationReasons: [],
+                lastSyncedSharedGlucoseTime: undefined,
+                lastDerivation: {
+                    glucoseStatus: {
+                        ...frame.input.glucoseStatus,
+                        glucose: 200,
+                    },
+                    reasons: [],
+                },
+            },
+        });
+
+        expect(branch.branch.glucoseStatus?.glucose).toBe(frame.input.glucoseStatus.glucose);
     });
 
     it('does not apply runtime treatments when replay is unsupported', () => {

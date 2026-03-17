@@ -8,7 +8,7 @@ type RawPredBGs = {
   UAM?: number[] | null;
 } | null;
 
-type RawDetermineBasalResult = Omit<DetermineBasalResult, 'bg' | 'eventualBG' | 'targetBG' | 'insulinReq' | 'sensitivityRatio' | 'variable_sens' | 'predBGs' | 'COB' | 'IOB' | 'units' | 'rate' | 'duration'> & {
+export type RawDetermineBasalResult = Omit<DetermineBasalResult, 'bg' | 'eventualBG' | 'targetBG' | 'insulinReq' | 'sensitivityRatio' | 'variable_sens' | 'predBGs' | 'COB' | 'IOB' | 'units' | 'rate' | 'duration'> & {
   bg?: number | null;
   eventualBG?: number | null;
   targetBG?: number | null;
@@ -47,7 +47,7 @@ function normalizePredBGs(predBGs: RawPredBGs | undefined, profile: AutoISFProfi
   };
 }
 
-function normalizeDetermineBasalResult(result: RawDetermineBasalResult, profile: AutoISFProfile): DetermineBasalResult {
+export function convertDetermineBasalResultToProfileUnits(result: RawDetermineBasalResult, profile: AutoISFProfile): DetermineBasalResult {
   const deliverAt = result.deliverAt instanceof Date
     ? result.deliverAt
     : new Date(result.deliverAt as unknown as number);
@@ -79,7 +79,7 @@ export function convert_bg(value:number, profile:AutoISFProfile)
 }
 
 export function determineBasalUseProfileUnits(determineBasalData: DetermineBasalData): DetermineBasalResult {
-  return normalizeDetermineBasalResult(determineBasal(determineBasalData) as unknown as RawDetermineBasalResult, determineBasalData.profile);
+  return convertDetermineBasalResultToProfileUnits(determineBasal(determineBasalData) as unknown as RawDetermineBasalResult, determineBasalData.profile);
 }
 
 export function determineBasal(determineBasalData: DetermineBasalData): DetermineBasalResult {

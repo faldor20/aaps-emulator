@@ -229,6 +229,51 @@ describe('resultDataSource', () => {
         expect(mapped.emulated_eventualBG).toBeUndefined();
         expect(mapped.emulated_basal).toBeUndefined();
     });
+
+    it('prefers logged original frame values for chart datasets', () => {
+        const row: EmulationResult = {
+            ...makeReplayResult('2024-03-09T00:00:00Z'),
+            logged: {
+                glucoseStatus: {
+                    glucose: 145,
+                    noise: 0,
+                    delta: 2,
+                    short_avgdelta: 2,
+                    long_avgdelta: 2,
+                    date: new Date('2024-03-09T00:00:00Z').getTime(),
+                    dura_ISF_minutes: 0,
+                    dura_ISF_average: 0,
+                    useFSL1minuteRaw: false,
+                    parabola_fit_correlation: 0,
+                    parabola_fit_minutes: 0,
+                    parabola_fit_last_delta: 0,
+                    parabola_fit_next_delta: 0,
+                    parabola_fit_a0: 0,
+                    parabola_fit_a1: 0,
+                    parabola_fit_a2: 0,
+                    bg_acceleration: 0,
+                },
+                result: {
+                    bg: 145,
+                    eventualBG: 150,
+                    targetBG: 100,
+                },
+                outUnits: 'mg/dL',
+                currentTime: new Date('2024-03-09T00:00:00Z'),
+            },
+        };
+
+        row.og.bg = undefined;
+        row.og.eventualBG = undefined;
+        row.og.targetBG = undefined;
+
+        const dataset = resultDataSource([row]);
+        const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
+
+        expect(mapped.bg).toBe(145);
+        expect(mapped.eventualBG).toBe(150);
+        expect(mapped.target).toBe(100);
+    });
 });
 
 describe('main_chart_options', () => {
@@ -352,6 +397,32 @@ describe('main_chart_options', () => {
 
         expect(smbDataset?.source).toEqual([{ time: '2024-03-09T00:00:00.000Z', units: 0.5 }]);
         expect(bolusDataset?.source).toEqual([{ time: '2024-03-09T00:05:00.000Z', units: 1 }]);
+    });
+
+    it('adds emulated non-SMB boluses to a separate chart dataset', () => {
+        const row = makeReplayResult('2024-03-09T00:00:00Z');
+        if (!row.emulated) {
+            throw new Error('expected emulated branch');
+        }
+        row.emulated.units = 0.7;
+
+        const chart = {
+            on() {
+                return undefined;
+            },
+        };
+
+        const options = main_chart_options({
+            results: [row],
+            bolusData: [],
+            chart: chart as never,
+            is_mg_dl: true,
+        });
+
+        const datasets = (options.dataset ?? []) as Array<{ id?: string; source?: Array<Record<string, unknown>> }>;
+        const emulatedBolusDataset = datasets.find((dataset) => dataset.id === 'emulated-bolus-data');
+
+        expect(emulatedBolusDataset?.source).toEqual([{ time: '2024-03-09T00:00:00.000Z', units: 0.7 }]);
     });
 
     it('plots effective basal rates from replay diagnostics across frames', () => {

@@ -29,10 +29,23 @@ type PredictionBranchData = {
     activity?: number;
     bg?: number;
     eventualBG?: number;
+    targetBG?: number;
     delta?: number;
     shortDelta?: number;
     longDelta?: number;
 };
+
+function fallbackBg(result: EmulationBranch | undefined): number | undefined {
+    return result?.bg ?? result?.glucoseStatus?.glucose;
+}
+
+function convertLoggedValue(value: number | undefined, outUnits: string | undefined) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return undefined;
+    }
+
+    return convert_bg(value, { out_units: outUnits } as never);
+}
 
 export type PredictionComparison = {
     timestamp: number;
@@ -93,9 +106,13 @@ function predictionToPoints(values: number[] | undefined, startTime: Date) {
     }));
 }
 
-function getBranchData(mode: ReplayBranchMode, branch: EmulationBranch | undefined, startTime: Date): PredictionBranchData {
-    const isMgDl = branch?.is_mg_dl ?? false;
+function getBranchData(mode: ReplayBranchMode, row: EmulationResult, startTime: Date): PredictionBranchData {
+    const branch = mode === 'original' ? row.og : row.emulated;
+    const logged = mode === 'original' ? row.logged : undefined;
+    const isMgDl = logged?.outUnits ? logged.outUnits === 'mg/dL' : (branch?.is_mg_dl ?? false);
     const profile = { out_units: isMgDl ? 'mg/dL' : 'mmol/L' };
+    const loggedGlucoseStatus = logged?.glucoseStatus;
+    const loggedResult = logged?.result;
 
     return {
         mode,
@@ -106,16 +123,19 @@ function getBranchData(mode: ReplayBranchMode, branch: EmulationBranch | undefin
             color,
             points: predictionToPoints(branch?.predBGs?.[key], startTime),
         })),
-        reason: formatReason(branch?.reason),
+        reason: formatReason(loggedResult?.reason ?? branch?.reason),
         autoISFMessage: branch?.autoISF_msg?.trim() ?? '',
         isMgDl,
         iob: branch?.insulin.iob,
         activity: branch?.insulin.activity,
-        bg: branch?.bg,
-        eventualBG: branch?.eventualBG,
-        delta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : undefined,
-        shortDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : undefined,
-        longDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : undefined,
+        bg: convertLoggedValue(loggedResult?.bg, logged?.outUnits)
+            ?? convertLoggedValue(loggedGlucoseStatus?.glucose, logged?.outUnits)
+            ?? fallbackBg(branch),
+        eventualBG: convertLoggedValue(loggedResult?.eventualBG, logged?.outUnits) ?? branch?.eventualBG,
+        targetBG: convertLoggedValue(loggedResult?.targetBG, logged?.outUnits) ?? branch?.targetBG,
+        delta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.delta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : undefined),
+        shortDelta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.short_avgdelta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : undefined),
+        longDelta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.long_avgdelta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : undefined),
     };
 }
 
@@ -134,8 +154,8 @@ export function getPredictionComparison(results: readonly EmulationResult[], sta
     return {
         timestamp,
         startTime: new Date(timestamp),
-        original: getBranchData('original', row.og, startTime),
-        emulated: getBranchData('emulated', row.emulated, startTime),
+        original: getBranchData('original', row, startTime),
+        emulated: getBranchData('emulated', row, startTime),
     };
 }
 

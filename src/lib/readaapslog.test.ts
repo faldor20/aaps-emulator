@@ -6,6 +6,7 @@ import seededLog from './fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import tempBasalLog from './fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import v3FoundationLog from './fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import analysisV3Log from '../../test-data/analysis-v3.log?raw';
+import analysisV3LongLog from '../../test-data/analysis-v3-long.log?raw';
 import { createImportedAnalysisSources, parseAnalysisImport } from './analysisImport';
 import { normalizeSavedLogEntry } from './indexdb';
 import { parseLog, rehydrateParsedLog } from './readaapslog';
@@ -335,6 +336,14 @@ describe('parseLog v3-only import handling', () => {
                 expect(frame.input.currentTemp.rate).toBeGreaterThan(0);
             }
         });
+    });
+
+    it('allows exact replay for v3 logs without bolus events when no bolus stream exists', () => {
+        const parsed = parseLog(analysisV3LongLog);
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        expect(parsed.replayRuntime.unsupportedReasons).toEqual([]);
+        expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);
     });
 
     it('reuses parser-normalized bootstrap currentTemp semantics for runtime gating', () => {
@@ -1847,10 +1856,9 @@ describe('parseLog v3-only import handling', () => {
         ));
 
         expect(parsed.bootstrapSeed?.payload.insulin.activeExtendedBolus).toBeDefined();
-        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('unsupported_seed_active_extended_bolus');
-        // Active extended bolus is now converted to a history entry; runtime may fail for other reasons (e.g. missing loop events)
-        expect(parsed.replayRuntime.unsupportedReasons.length).toBeGreaterThan(0);
+        expect(parsed.replayRuntime.unsupportedReasons).toEqual([]);
     });
 
     it('normalizes legacy saved logs with only rawContent into one source', () => {

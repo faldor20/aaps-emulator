@@ -1,8 +1,10 @@
 import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseState } from './glucoseReplay';
 import { buildReplayValidationReport } from './validation';
 import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
-import { applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, runBranchFrame, shouldContinueOverride, snapshotReplayStateFootprint } from './branchRunner';
-import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayValidationReport } from '../types';
+import { advanceBranchStateToTime, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, runBranchFrame, shouldContinueOverride, snapshotReplayStateFootprint } from './branchRunner';
+import { materializeProfileFromSeed } from './sharedState';
+import { mergeReplayHistorySorted } from '../replayHistory';
+import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayRuntimeSeed, ReplayValidationReport } from '../types';
 import { convertBgToDisplayUnits, isMmolUnits } from '../units';
 
 /**
@@ -35,6 +37,124 @@ function withBranchFidelity(branch: EmulationBranch, fidelity: ReplayFidelity): 
     return {
         ...branch,
         replayFidelity: fidelity,
+    };
+}
+
+function buildLoggedRow(frame: ReplayFrame, fidelity: ReplayFidelity): EmulationResult {
+    return {
+        og: {
+            currentTime: new Date(frame.input.currentTime),
+            is_mg_dl: !isMmolUnits(frame.input.profile.out_units),
+            temp: 'absolute',
+            bg: frame.loggedResult?.bg ?? frame.input.glucoseStatus.glucose,
+            tick: '',
+            eventualBG: frame.loggedResult?.eventualBG ?? frame.input.glucoseStatus.glucose,
+            targetBG: frame.loggedResult?.targetBG ?? frame.input.profile.target_bg,
+            insulinReq: frame.loggedResult?.insulinReq,
+            deliverAt: new Date(frame.loggedResult?.deliverAt ?? frame.input.currentTime),
+            sensitivityRatio: frame.loggedResult?.sensitivityRatio,
+            variable_sens: frame.loggedResult?.variable_sens ?? frame.input.profile.sens,
+            predBGs: undefined,
+            COB: frame.input.mealData.mealCOB,
+            IOB: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob,
+            reason: frame.loggedResult?.reason ?? '',
+            autoISF_msg: '',
+            units: frame.loggedResult?.units,
+            rate: frame.loggedResult?.rate,
+            duration: frame.loggedResult?.duration,
+            insulin: {
+                iob: frame.input.iobData[0]?.iob ?? 0,
+                activity: frame.input.iobData[0]?.activity ?? 0,
+                bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
+            },
+            replayFidelity: fidelity,
+            validation: {
+                matched: false,
+                hasReference: false,
+                deltas: {},
+                reasons: [],
+            },
+            glucoseStatus: frame.input.glucoseStatus,
+            currentBasal: frame.input.profile.current_basal,
+            effectiveBasalRate: frame.input.currentTemp.duration > 0 ? frame.input.currentTemp.rate : frame.input.profile.current_basal,
+            effectiveBasalDuration: frame.input.currentTemp.duration > 0 ? frame.input.currentTemp.duration : 0,
+        },
+        logged: {
+            glucoseStatus: frame.input.glucoseStatus,
+            result: frame.loggedResult,
+            outUnits: frame.input.profile.out_units,
+            currentTime: new Date(frame.input.currentTime),
+        },
+        fidelity,
+    };
+}
+
+function createReplayStartSeed(baseSeed: ReplayRuntimeSeed, timeline: ReturnType<typeof buildCanonicalReplayTimeline>, frame: ReplayFrame): ReplayRuntimeSeed {
+    const baseProfile = materializeProfileFromSeed(baseSeed.profile);
+    const bootstrappedState = advanceBranchStateToTime(
+        createInitialBranchState(baseSeed),
+        timeline,
+        frame.timestamp,
+        baseProfile,
+        'original',
+        { level: 'exact', reasons: [], codes: [] },
+    );
+
+    return {
+        ...baseSeed,
+        checkpoint: {
+            ...baseSeed.checkpoint,
+            timestamp: frame.timestamp,
+            timestampIso: new Date(frame.timestamp).toISOString(),
+        },
+        profile: {
+            ...baseSeed.profile,
+            basalprofile: frame.input.profile.basalprofile ?? baseSeed.profile.basalprofile,
+            current_basal: frame.input.profile.current_basal,
+            target_bg: frame.input.profile.target_bg,
+            min_bg: frame.input.profile.min_bg,
+            max_bg: frame.input.profile.max_bg,
+            sens: frame.input.profile.sens,
+            carb_ratio: frame.input.profile.carb_ratio,
+            dia: frame.input.profile.dia ?? baseSeed.profile.dia,
+            profile: structuredClone(frame.input.profile),
+            activeProfileSwitch: bootstrappedState.sharedState.activeProfileSwitch,
+        },
+        glucose: {
+            atTime: frame.input.currentTime,
+            glucoseStatus: structuredClone(frame.input.glucoseStatus),
+            history: bootstrappedState.sharedState.glucoseSamples
+                .filter((sample) => sample.time <= frame.input.currentTime)
+                .map((sample) => ({
+                    entityId: sample.entityId,
+                    time: sample.time,
+                    glucose: sample.bg,
+                    noise: sample.noise,
+                    source: sample.source,
+                })),
+        },
+        insulin: {
+            history: bootstrappedState.treatmentStore,
+            history24: mergeReplayHistorySorted(baseSeed.insulin.history24, bootstrappedState.treatmentStore),
+            currentTemp: structuredClone(frame.input.currentTemp),
+            activeExtendedBolus: baseSeed.insulin.activeExtendedBolus,
+        },
+        meals: {
+            ...baseSeed.meals,
+            ...structuredClone(bootstrappedState.sharedState.mealState),
+        },
+        tempTargets: {
+            ...baseSeed.tempTargets,
+            active: bootstrappedState.sharedState.activeTempTarget
+                ? structuredClone(bootstrappedState.sharedState.activeTempTarget)
+                : undefined,
+        },
+        runningMode: {
+            ...baseSeed.runningMode,
+            active: bootstrappedState.sharedState.activeRunningMode
+                ? structuredClone(bootstrappedState.sharedState.activeRunningMode)
+                : undefined,
+        },
     };
 }
 
@@ -117,56 +237,46 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
     const executionMode = resolveReplayExecutionMode(parsedLog, overrideStartTime, overrideProfile);
 
     if (parsedLog.replayRuntime.mode !== 'exact_replay_supported') {
-        return parsedLog.frames.map((frame) => ({
-            og: {
-                currentTime: new Date(frame.input.currentTime),
-                is_mg_dl: !isMmolUnits(frame.input.profile.out_units),
-                temp: 'absolute',
-                bg: frame.loggedResult?.bg ?? frame.input.glucoseStatus.glucose,
-                tick: '',
-                eventualBG: frame.loggedResult?.eventualBG ?? frame.input.glucoseStatus.glucose,
-                targetBG: frame.loggedResult?.targetBG ?? frame.input.profile.target_bg,
-                insulinReq: frame.loggedResult?.insulinReq,
-                deliverAt: new Date(frame.loggedResult?.deliverAt ?? frame.input.currentTime),
-                sensitivityRatio: frame.loggedResult?.sensitivityRatio,
-                variable_sens: frame.loggedResult?.variable_sens ?? frame.input.profile.sens,
-                predBGs: undefined,
-                COB: frame.input.mealData.mealCOB,
-                IOB: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob,
-                reason: frame.loggedResult?.reason ?? '',
-                autoISF_msg: '',
-                units: frame.loggedResult?.units,
-                rate: frame.loggedResult?.rate,
-                duration: frame.loggedResult?.duration,
-                insulin: {
-                    iob: frame.input.iobData[0]?.iob ?? 0,
-                    activity: frame.input.iobData[0]?.activity ?? 0,
-                    bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
-                },
-                replayFidelity: fidelity,
-                validation: {
-                    matched: false,
-                    hasReference: false,
-                    deltas: {},
-                    reasons: ['runtime replay unsupported'],
-                },
-            },
-            fidelity,
-        }));
+        return parsedLog.frames.map((frame) => {
+            const row = buildLoggedRow(frame, fidelity);
+            row.og.validation = {
+                matched: false,
+                hasReference: false,
+                deltas: {},
+                reasons: ['runtime replay unsupported'],
+            };
+            return row;
+        });
     }
 
-    const seed = parsedLog.replayRuntime.contract.seed;
     const timeline = buildCanonicalReplayTimeline(parsedLog);
+    const firstReplayIndex = overrideStartTime === undefined
+        ? 0
+        : Math.max(0, parsedLog.frames.findIndex((frame) => frame.input.currentTime >= overrideStartTime));
+    const startFrame = parsedLog.frames[firstReplayIndex];
+    const seed = startFrame
+        ? createReplayStartSeed(parsedLog.replayRuntime.contract.seed, timeline, startFrame)
+        : parsedLog.replayRuntime.contract.seed;
     let originalState = createInitialBranchState(seed);
-    let emulatedState = createInitialBranchState(seed);
+    let emulatedState = cloneBranchState(originalState);
     let originalGlucoseSeeded = false;
-    let splitActivated = false;
-    let splitCloneCount = 0;
+    let splitActivated = Boolean(startFrame);
+    let splitCloneCount = startFrame ? 1 : 0;
     let postSplitOriginalToEmulatedSyncCount = 0;
     let originalPostSplitLoggedLoopDosingApplicationCount = 0;
     let emulatedPostSplitLoggedLoopDosingApplicationCount = 0;
 
+    for (let frameIndex = 0; frameIndex < firstReplayIndex; frameIndex += 1) {
+        const frame = parsedLog.frames[frameIndex];
+        results.push(buildLoggedRow(frame, fidelity));
+        previousFrame = frame;
+    }
+
     for (const [frameIndex, frame] of parsedLog.frames.entries()) {
+        if (frameIndex < firstReplayIndex) {
+            continue;
+        }
+
         if (!originalGlucoseSeeded) {
             originalState = {
                 ...originalState,
@@ -206,6 +316,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             insulinConfig: insulinConf,
             fidelity,
             mode: 'original',
+            useDerivedGlucoseInput: true,
         });
         originalState = originalFrame.state;
         if (splitActivated) {
@@ -245,6 +356,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 mode: 'emulated',
                 overrideProfile: policy.shouldApplyOverride ? overrideProfile : undefined,
                 glucoseStateOverride,
+                useDerivedGlucoseInput: executionMode === 'counterfactual',
             });
             emulatedBranchExecuted = true;
             emulatedState = emulatedFrame.state;
@@ -288,6 +400,12 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         results.push({
             og: ogBranch,
             emulated: adjustedEmulatedBranch,
+            logged: {
+                glucoseStatus: frame.input.glucoseStatus,
+                result: frame.loggedResult,
+                outUnits: frame.input.profile.out_units,
+                currentTime: new Date(frame.input.currentTime),
+            },
             derived: latestPoint && emulatedBranch
                 ? {
                     emulatedBg: convertBgToDisplayUnits(latestPoint.emulatedBg, emulatedBranch.is_mg_dl ? 'mg/dL' : 'mmol/L') ?? latestPoint.emulatedBg,

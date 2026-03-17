@@ -170,14 +170,6 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
     if (unsupportedLoopEvents.length > 0) {
         pushReason(reasons, 'unsupported_v3_event_family', 'Imported v3 loop event families exceed the current runtime implementation; exact replay does not yet support every loop stream.');
     }
-    const requiredLoopKinds = new Set<Extract<typeof parsedLog.loopEvents[number]['kind'], 'bolus' | 'temp_basal'>>(['bolus', 'temp_basal']);
-    const runtimeLoopKinds = new Set(parsedLog.loopEvents.map((event) => event.kind));
-    for (const kind of requiredLoopKinds) {
-        if (!runtimeLoopKinds.has(kind)) {
-            pushReason(reasons, 'missing_required_v3_event_stream', `Runtime replay requires a v3 ${kind} event stream.`);
-        }
-    }
-
     if (bootstrapSeed) {
         const coverage = bootstrapSeed.coverage;
         if (coverage.insulinHistory !== 'complete' || coverage.insulinHistory24h !== 'complete' || coverage.currentTemp !== 'complete' || coverage.basalProfile !== 'complete') {
