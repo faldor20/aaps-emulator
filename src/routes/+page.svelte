@@ -1,5 +1,6 @@
 <script lang="ts">
     import { createImportedAnalysisSources, joinImportedAnalysisSources, parseAnalysisImport } from "$lib/analysisImport";
+    import { rehydrateParsedLog } from "$lib/readaapslog";
     import { importedLog, initializeAapsState } from "$lib/mainState";
     import MainView from "$lib/mainView.svelte";
     import { onMount } from "svelte";
@@ -92,7 +93,9 @@
         try {
             const log = await logDB.getLoadedLog(name);
             const sources = log.sources;
-            const parsedData: ParsedAnalysisLog = sources?.length ? parseAnalysisImport(sources) : (JSON.parse(log.content) as ParsedAnalysisLog);
+            const parsedData: ParsedAnalysisLog = sources?.length
+                ? parseAnalysisImport(sources)
+                : rehydrateParsedLog(JSON.parse(log.content) as ParsedAnalysisLog);
             const rawContent = log.rawContent ?? (sources?.length ? joinImportedAnalysisSources(sources) : undefined);
             initializeAapsState(parsedData, $state.snapshot(insulinConfig), rawContent);
         } catch (error) {

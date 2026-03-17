@@ -7,7 +7,8 @@ import tempBasalLog from './fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw
 import v3FoundationLog from './fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import { createImportedAnalysisSources, parseAnalysisImport } from './analysisImport';
 import { normalizeSavedLogEntry } from './indexdb';
-import { parseLog } from './readaapslog';
+import { parseLog, rehydrateParsedLog } from './readaapslog';
+import type { ReplayGlucoseSeedV3 } from './types';
 
 function stringifyRecords(...records: unknown[]): string {
     return records.map((record) => JSON.stringify(record)).join('\n');
@@ -339,6 +340,90 @@ describe('parseLog v3-only import handling', () => {
 
         expect(parsed.fidelitySummary.coverage?.currentTempHasSafeAnchor).toBe(true);
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('seed_contract_invalid');
+    });
+
+    it('accepts bootstrap seeds without glucoseStatus when history contains the latest glucose anchor', () => {
+        const seedTimestamp = 1710000000000;
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-history-glucose-anchor');
+
+        delete (seedRecord.replaySeed.glucose as { glucoseStatus?: unknown }).glucoseStatus;
+        (seedRecord.replaySeed.glucose as ReplayGlucoseSeedV3).history = [
+            { time: seedTimestamp - 300_000, glucose: 136 },
+            { time: seedTimestamp, glucose: 140, noise: 0 },
+        ];
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp - 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp - 60_000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp - 30_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp - 30_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        expect(parsed.replayRuntime.contract.seed.glucose.glucoseStatus).toMatchObject({
+            glucose: 140,
+            noise: 0,
+            date: seedTimestamp,
+        });
+    });
+
+    it('downgrades bootstrap seeds with no glucoseStatus and no latest glucose history anchor', () => {
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-missing-glucose-anchor');
+
+        delete (seedRecord.replaySeed.glucose as { glucoseStatus?: unknown }).glucoseStatus;
+        (seedRecord.replaySeed.glucose as ReplayGlucoseSeedV3).history = [{ time: seedTimestamp + 60_000, glucose: 145 }];
+
+        const parsed = parseLog(stringifyRecords(seedRecord));
+
+        expect(parsed.replayRuntime.mode).toBe('validation_only_unsupported');
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).toContain('missing_seed_glucose_anchor');
+    });
+
+    it('rehydrates cached parsed logs so runtime seed glucoseStatus is rebuilt from history', () => {
+        const seedTimestamp = 1710000000000;
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-rehydrate-glucose-anchor');
+
+        delete (seedRecord.replaySeed.glucose as { glucoseStatus?: unknown }).glucoseStatus;
+        (seedRecord.replaySeed.glucose as ReplayGlucoseSeedV3).history = [
+            { time: seedTimestamp - 300_000, glucose: 136 },
+            { time: seedTimestamp, glucose: 140, noise: 0 },
+        ];
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.bolus', timestamp: seedTimestamp - 60_000, action: 'add', entityId: 'bolus-1', bolus: { timestamp: seedTimestamp - 60_000, amount: 1, deliveryType: 'normal', isBasalInsulin: false } },
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp - 30_000, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp - 30_000, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
+        ));
+
+        if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support');
+        }
+
+        const cached = JSON.parse(JSON.stringify(parsed)) as typeof parsed;
+        if (cached.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support in cached log');
+        }
+        delete (cached.replayRuntime.contract.seed.glucose as { glucoseStatus?: unknown }).glucoseStatus;
+
+        const rehydrated = rehydrateParsedLog(cached);
+
+        expect(rehydrated.replayRuntime.mode).toBe('exact_replay_supported');
+        if (rehydrated.replayRuntime.mode !== 'exact_replay_supported') {
+            throw new Error('expected exact replay support after rehydrate');
+        }
+
+        expect(rehydrated.replayRuntime.contract.seed.glucose.glucoseStatus).toMatchObject({
+            glucose: 140,
+            date: seedTimestamp,
+        });
     });
 
     it('treats lifecycle-changing overlap against seeded history as seed_event_conflict', () => {
@@ -693,6 +778,47 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.diagnostics.some((diagnostic) => diagnostic.code === 'concatenated_overlap_conflict')).toBe(true);
     });
 
+    it('does not treat overlapping pump enact temp basal and bolus results as conflicting when only determine basal identity overlaps', () => {
+        const timestamp = 1773704093257;
+        const determineBasalEntityId = 'db:synthetic:timestamp=1773704093257;algorithm=AUTO_ISF';
+        const tempBasalRecord = {
+            schemaVersion: 3,
+            event: 'pump.enact' as const,
+            timestamp,
+            action: 'result' as const,
+            entityId: 'pump-enact-temp-basal',
+            targetEntityId: determineBasalEntityId,
+            pumpEnact: {
+                commandType: 'temp_basal',
+                status: 'success' as const,
+                enacted: { rate: 0.9, durationMinutes: 30, isPercent: false },
+                requested: { rate: 0.9, durationMinutes: 30 },
+            },
+        };
+        const bolusRecord = {
+            schemaVersion: 3,
+            event: 'pump.enact' as const,
+            timestamp,
+            action: 'result' as const,
+            entityId: 'pump-enact-bolus',
+            targetEntityId: determineBasalEntityId,
+            pumpEnact: {
+                commandType: 'bolus',
+                status: 'success' as const,
+                enacted: { rate: -1, durationMinutes: -1, units: 2.5, isPercent: false },
+                requested: { units: 2.5 },
+            },
+        };
+
+        const parsed = parseAnalysisImport([
+            { name: 'a.analysis.log', order: 0, content: stringifyRecords(buildMinimalSeedRecord(timestamp - 60_000, 'seed-a'), tempBasalRecord) },
+            { name: 'b.analysis.log', order: 1, content: stringifyRecords(bolusRecord) },
+        ]);
+
+        expect(parsed.pumpEnactEvents).toHaveLength(2);
+        expect(parsed.diagnostics.some((diagnostic) => diagnostic.code === 'concatenated_overlap_conflict')).toBe(false);
+    });
+
     it('downgrades later ranges when replay.seed continuity metadata marks a real gap', () => {
         const parsed = parseLog(stringifyRecords(
             { schemaVersion: 3, event: 'replay.seed', timestamp: 1710000000000, replaySeed: { source: 'seed-a', coverage: { insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'partial', tempTargets: 'partial', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing' }, continuity: { reason: 'export_start' }, profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100 } }, glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] }, insulin: { history: [], history24: [], currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } }, meals: {}, tempTargets: {}, runningMode: {} } },
@@ -730,6 +856,103 @@ describe('parseLog v3-only import handling', () => {
 
         expect(parsed.logicalRanges[0]?.startTime).toBe(timestamp);
         expect(parsed.logicalRanges[0]?.endTime).toBe(timestamp + 30_000);
+    });
+
+    it('rejects Android transitional v3 top-level event fields but surfaces alias details', () => {
+        const parsed = parseLog([
+            JSON.stringify(buildMinimalSeedRecord(1773669066460, 'android-seed')),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'treatment.bolus',
+                timestamp: 1773669066460,
+                entityId: 'bs:965',
+                source: 'NSClient',
+                bolus: {
+                    id: 965,
+                    amount: 0.1,
+                    type: 'SMB',
+                    isBasalInsulin: false,
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'treatment.temp_basal',
+                timestamp: 1773669721492,
+                entityId: 'tb:2109',
+                source: 'Pump',
+                tempBasal: {
+                    id: 2109,
+                    rate: 0,
+                    durationMinutes: 30,
+                    type: 'NORMAL',
+                    isAbsolute: true,
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'glucose.sample',
+                timestamp: 1773670170717,
+                entityId: 'gv:31771',
+                source: 'Xdrip',
+                glucoseSample: {
+                    glucose: 98,
+                    noise: 0,
+                    sampleSource: 'Unknown',
+                },
+            }),
+        ].join('\n'));
+
+        expect(parsed.loopEvents.some((event) => event.kind === 'bolus' && event.timestamp === 1773669066460)).toBe(false);
+        expect(parsed.loopEvents.some((event) => event.kind === 'temp_basal' && event.timestamp === 1773669721492 && event.duration === 30)).toBe(false);
+        expect(parsed.glucoseEvents.some((event) => event.timestamp === 1773670170717)).toBe(false);
+
+        const bolusDiagnostic = parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_top_level_bolus');
+        const tempBasalDiagnostic = parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_top_level_temp_basal');
+        const glucoseDiagnostic = parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_glucose_sample');
+
+        expect(bolusDiagnostic?.message).toContain('androidTypeAlias="SMB"');
+        expect(tempBasalDiagnostic?.message).toContain('durationMinutes=present as 30');
+        expect(glucoseDiagnostic?.message).toContain('androidSampleSourceAlias="Unknown"');
+    });
+
+    it('adds field-level details for invalid transitional v3 records', () => {
+        const parsed = parseLog([
+            JSON.stringify(buildMinimalSeedRecord(1710000000000, 'detail-seed')),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'treatment.bolus',
+                timestamp: Number.NaN,
+                entityId: 'bolus-bad',
+                bolus: {
+                    amount: 'oops',
+                    isBasalInsulin: false,
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'treatment.temp_basal',
+                timestamp: 1710000000000,
+                entityId: 'temp-bad',
+                tempBasal: {
+                    rate: 1.2,
+                    durationMinutes: 0,
+                    isAbsolute: true,
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'glucose.sample',
+                timestamp: 1710000000000,
+                entityId: 'glucose-bad',
+                glucoseSample: {
+                    glucose: Number.NaN,
+                },
+            }),
+        ].join('\n'));
+
+        expect(parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_top_level_bolus')?.message).toContain('Details:');
+        expect(parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_top_level_temp_basal')?.message).toContain('durationMinutes=');
+        expect(parsed.diagnostics.find((diagnostic) => diagnostic.code === 'invalid_v3_glucose_sample')?.message).toContain('sampleTime=');
     });
 
     it('downgrades continuity when a large pre-checkpoint frame gap appears', () => {

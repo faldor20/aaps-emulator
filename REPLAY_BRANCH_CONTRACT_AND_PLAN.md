@@ -66,10 +66,62 @@ Before the split point it is valid for both branches to read from the same impor
 - replay seed insulin history24 (`replaySeed.insulin.history24`)
 - replay seed active temp and active extended bolus state (`replaySeed.insulin.currentTemp`, `replaySeed.insulin.activeExtendedBolus`)
 - replay seed effective profile snapshot (`replaySeed.profile`)
+- replay seed glucose history anchored by the latest known glucose sample at or before `T0`; `replaySeed.glucose.glucoseStatus` may be absent for generic event-batch checkpoints
 - replay seed running-mode, meal, temp-target, and other immutable bootstrap context
 - canonical logged replay timeline
 - fixed non-loop events from the log
 - immutable frame inputs
+
+## Concrete implementation plan for optional seed glucoseStatus
+
+1. Tighten the documented contract first.
+
+- define `replaySeed.glucose.history` as the required glucose anchor
+- define `replaySeed.glucose.glucoseStatus` as optional checkpoint metadata that is present only for authoritative `T0` snapshots such as `aps.determine_basal`
+- document that generic event-batch seeds stay exact-replay-eligible when they include the latest glucose sample at or before `T0`
+
+2. Relax the TypeScript seed model to match the producer contract.
+
+- update `ReplayGlucoseSeedV3` in `src/lib/types.ts` so `glucoseStatus` is optional
+- keep determine-basal frame input `glucoseStatus` required because APS frames still need the full input object
+
+3. Centralize seed glucose canonicalization.
+
+- add one helper near seed/runtime-seed construction that normalizes `replaySeed.glucose`
+- if `glucoseStatus` exists, preserve it
+- if `glucoseStatus` is absent, require at least one glucose history sample at or before `atTime` and treat the latest such sample as the seed's current glucose anchor
+- fail runtime-seed construction only when both the optional status and a usable latest-history anchor are missing
+
+4. Remove bootstrap-state assumptions that seed glucoseStatus is always present.
+
+- update `src/lib/replay/sharedState.ts` so initial shared glucose state is built from `glucoseStatus` when available, otherwise from the latest seeded glucose sample
+- keep `glucoseUseFsl1MinuteRaw` defaulted conservatively when no status snapshot exists
+- make the initial shared-state ordering deterministic so the latest sample is not duplicated when the optional status matches history
+
+5. Derive replay glucose fields only where they are actually needed.
+
+- leave `aps.determine_basal` frame inputs unchanged; those frames already carry required `glucoseStatus`
+- for replay bootstrap and checkpoint logic, derive needed glucose fields from seeded history when the seed lacks `glucoseStatus`
+- avoid inventing a producer-side fake `glucoseStatus` for generic event-batch seeds just to satisfy the current importer
+
+6. Update runtime-contract validation to check the real invariant.
+
+- validate that exact runtime replay has a usable seeded glucose anchor, not necessarily a seeded `glucoseStatus`
+- if a new reason code is needed, make it about missing seeded glucose anchor/history rather than missing seeded glucose status
+- keep other exact-replay requirements unchanged unless replay code proves they are also overly strict
+
+7. Add focused regression tests.
+
+- parser test: bootstrap seed without `glucoseStatus` but with latest glucose in history parses successfully
+- runtime-contract test: such a seed remains exact-replay-supported when other required seed sections are present
+- shared-state test: bootstrap state uses latest history sample when `glucoseStatus` is absent
+- negative test: seed with neither `glucoseStatus` nor a latest history anchor is rejected or downgraded cleanly
+
+8. Optionally improve producer behavior without changing semantics.
+
+- keep generic event-batch seeds allowed
+- ensure producer always includes the latest glucose sample in `glucose.history`
+- continue including `glucoseStatus` for determine-basal-derived seeds only
 
 Before the split point there is only one branch history. No independent emulated branch history exists yet.
 

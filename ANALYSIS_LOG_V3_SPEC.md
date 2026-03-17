@@ -380,7 +380,7 @@ Seed rules:
 ```ts
 type ReplayGlucoseSeedV3 = {
   atTime: number;
-  glucoseStatus: {
+  glucoseStatus?: {
     glucose: number;
     noise: number;
     delta: number;
@@ -408,6 +408,14 @@ type ReplayGlucoseSeedV3 = {
   }>;
 };
 ```
+
+Seed glucose rules:
+
+- `glucose.history` is the required replay anchor and must include the latest known glucose sample at or before `T0`
+- `glucose.glucoseStatus` is optional
+- include `glucose.glucoseStatus` when the seed is built from a real `aps.determine_basal` snapshot or another authoritative `T0` glucose-status snapshot
+- omit `glucose.glucoseStatus` for generic event-batch seeds when only glucose history is authoritative
+- importers/runtime must derive replay-needed glucose fields from seed history when `glucose.glucoseStatus` is absent rather than treating the seed as invalid
 
 ### Seed meals
 

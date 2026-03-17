@@ -147,6 +147,13 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
     if (!bootstrapSeed?.payload.runningMode) {
         pushReason(reasons, 'missing_seed_running_mode', 'Replay seed running mode is required for runtime replay.');
     }
+    const hasSeedGlucoseAnchor = Boolean(
+        bootstrapSeed?.payload.glucose.glucoseStatus
+        || bootstrapSeed?.payload.glucose.history.some((sample) => sample.time <= bootstrapSeed.payload.glucose.atTime),
+    );
+    if (!hasSeedGlucoseAnchor) {
+        pushReason(reasons, 'missing_seed_glucose_anchor', 'Replay seed needs a glucoseStatus or latest glucose history sample at or before the seed time.');
+    }
     if (unsupportedLoopEvents.length > 0) {
         pushReason(reasons, 'unsupported_v3_event_family', 'Imported v3 loop event families exceed the current runtime implementation; exact replay does not yet support every loop stream.');
     }

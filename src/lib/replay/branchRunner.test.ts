@@ -503,6 +503,26 @@ describe('branch runner', () => {
         expect(advancedAgain.glucoseEventApplicationCount).toBe(advanced.glucoseEventApplicationCount);
     });
 
+    it('bootstraps shared glucose state from latest seeded history when glucoseStatus is absent', () => {
+        const seedTime = localTimestamp(6, 0);
+        const state = createInitialBranchState(buildSeed({
+            glucose: {
+                atTime: seedTime,
+                history: [
+                    { time: seedTime - 300_000, glucose: 115 },
+                    { time: seedTime, glucose: 120, noise: 1 },
+                ],
+            },
+        }));
+
+        expect(state.sharedState.glucoseSamples.at(-1)).toMatchObject({
+            time: seedTime,
+            bg: 120,
+            noise: 1,
+        });
+        expect(state.sharedState.glucoseUseFsl1MinuteRaw).toBe(false);
+    });
+
     function buildRunningModeEntry(time: number, mode: string): ReplayFixedNonLoopEventEntry {
         const provenance: ReplayEventProvenance = {
             source: 'system.running_mode',

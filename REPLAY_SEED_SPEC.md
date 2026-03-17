@@ -206,7 +206,7 @@ type ReplayInsulinHistoryEntryV3 =
 
 type ReplayGlucoseSeedV3 = {
   atTime: number;
-  glucoseStatus: {
+  glucoseStatus?: {
     glucose: number;
     noise: number;
     delta: number;
@@ -431,12 +431,24 @@ Neutral-temp rule:
 
 ### Glucose seed
 
-Replay needs both the current glucose status at `T0` and enough recent glucose history to reconstruct deltas and derived fields.
+The glucose seed is a replay checkpoint, not necessarily a determine-basal frame.
+
+Generic event-batch seeds are valid even when no `aps.determine_basal` snapshot exists at `T0`.
+Because of that, the seed must always carry a usable glucose anchor, but it does not always need a full `glucoseStatus` snapshot.
 
 Recommendation:
 
-- always write `glucose.glucoseStatus`
-- also write `glucose.history` with the recent CGM samples used to derive it
+- always write `glucose.history` with recent CGM samples
+- always include the latest known glucose sample at or before `T0` in that history
+- write `glucose.glucoseStatus` when the seed was built from a real determine-basal snapshot or another authoritative `T0` glucose-status snapshot
+- omit `glucose.glucoseStatus` when the seed was built from a generic event batch and only glucose history is authoritative
+
+Consumer/importer rules:
+
+- treat `glucose.history` plus its latest sample as the required replay anchor
+- treat `glucose.glucoseStatus` as optional snapshot data
+- if `glucose.glucoseStatus` is absent, derive replay-needed glucose fields from `glucose.history` and the latest sample rather than rejecting the seed
+- do not copy a stale earlier frame's `glucoseStatus` onto a generic event-batch seed just to fill the field
 
 Suggested default window:
 
@@ -489,6 +501,7 @@ Examples:
 - if there were no temp targets active and no temp targets in the relevant history window, set `tempTargets: "complete"`
 - if meal entries are unavailable but aggregate COB/carbs are present, set `mealState: "partial"`
 - if glucose history is missing but current glucose status is present, set `glucoseHistory: "partial"`
+- if glucose history contains the latest sample at or before `T0` but `glucose.glucoseStatus` is absent because the seed came from a generic event batch, `glucoseHistory` may still be `"complete"`
 - if no extended bolus is active and no relevant extended bolus history exists, set `extendedBolus: "complete"`
 
 Do not treat empty and missing as the same thing.
@@ -616,7 +629,7 @@ At segment start:
 2. compute the full effective profile snapshot at `T0`
 3. gather pre-`T0` insulin history and split it into `history` and `history24`
 4. gather active temp and active extended bolus state at `T0`
-5. gather current glucose status and recent glucose sample history
+5. gather recent glucose sample history and ensure it includes the latest known sample at or before `T0`; include current glucose status only when an authoritative snapshot exists at `T0`
 6. gather current meal aggregate state and recent carb-entry history
 7. gather current temp target / override state and recent history
 8. gather current running-mode state
@@ -752,6 +765,81 @@ This example shows the intended nested v3 seed shape without compatibility mirro
 }
 ```
 
+Generic event-batch seeds may omit `glucose.glucoseStatus` when they do not come from a determine-basal snapshot.
+In that case, `glucose.history` must still contain the latest known glucose sample at or before `T0` so importers can derive replay-needed fields.
+
+```json
+{
+  "schemaVersion": 3,
+  "event": "replay.seed",
+  "timestamp": 1709999940000,
+  "replaySeed": {
+    "coverage": {
+      "insulinHistory": "complete",
+      "insulinHistory24h": "complete",
+      "currentTemp": "complete",
+      "extendedBolus": "missing",
+      "basalProfile": "complete",
+      "glucoseHistory": "complete",
+      "mealState": "partial",
+      "tempTargets": "complete",
+      "runningMode": "complete",
+      "sensitivityState": "missing",
+      "activityState": "missing",
+      "pumpEnactment": "missing"
+    },
+    "continuity": {
+      "reason": "export_start"
+    },
+    "profile": {
+      "basalprofile": [
+        { "minutes": 0, "rate": 0.85 }
+      ],
+      "current_basal": 0.85,
+      "target_bg": 100,
+      "min_bg": 90,
+      "max_bg": 110,
+      "sens": 45,
+      "carb_ratio": 9,
+      "dia": 9,
+      "profile": {
+        "temptargetSet": false
+      }
+    },
+    "glucose": {
+      "atTime": 1709999940000,
+      "history": [
+        { "time": 1709999340000, "glucose": 131 },
+        { "time": 1709999640000, "glucose": 133 },
+        { "time": 1709999940000, "glucose": 136, "noise": 1 }
+      ]
+    },
+    "insulin": {
+      "history": [],
+      "history24": [],
+      "currentTemp": {
+        "temp": "absolute",
+        "duration": 0,
+        "rate": 0.85,
+        "minutesrunning": 0
+      }
+    },
+    "meals": {
+      "entries": []
+    },
+    "tempTargets": {
+      "history": []
+    },
+    "runningMode": {
+      "active": {
+        "mode": "CLOSED_LOOP",
+        "startTime": 1709999940000
+      }
+    }
+  }
+}
+```
+
 ## Practical Checklist For AndroidAPS Implementation
 
 - capture one consistent `T0`
@@ -760,6 +848,8 @@ This example shows the intended nested v3 seed shape without compatibility mirro
 - include active temp both as current state and as historical start event
 - include active extended bolus state when applicable
 - serialize recent glucose history, not just one glucose value
+- ensure glucose history includes the latest known glucose sample at or before `T0`
+- only serialize `glucose.glucoseStatus` when it comes from an authoritative `T0` snapshot such as `aps.determine_basal`
 - serialize current meal state and recent carb-entry history
 - serialize active temp target / override state
 - serialize active running-mode state

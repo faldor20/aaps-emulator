@@ -55,6 +55,36 @@ function cloneMealState(mealState: ReplaySharedMealState): ReplaySharedMealState
     };
 }
 
+/**
+ * Seed checkpoints may come from generic event batches that only carry glucose
+ * history. We still need one current glucose anchor at bootstrap time, so fall back
+ * to the latest seeded sample at or before `atTime` when no glucoseStatus exists.
+ */
+function resolveSeedGlucoseAnchor(seed: ReplayRuntimeSeed): ReplaySharedGlucoseSample | undefined {
+    if (seed.glucose.glucoseStatus) {
+        return {
+            time: seed.glucose.glucoseStatus.date,
+            bg: seed.glucose.glucoseStatus.glucose,
+            noise: seed.glucose.glucoseStatus.noise,
+        };
+    }
+
+    const samplesAtOrBeforeSeed = seed.glucose.history
+        .filter((sample) => sample.time <= seed.glucose.atTime)
+        .sort((left, right) => left.time - right.time);
+    const latest = samplesAtOrBeforeSeed.at(-1);
+
+    return latest
+        ? {
+            entityId: latest.entityId,
+            time: latest.time,
+            bg: latest.glucose,
+            noise: latest.noise,
+            source: latest.source,
+        }
+        : undefined;
+}
+
 function upsertByEntityId<T extends { entityId?: string }>(items: readonly T[], nextItem: T): T[] {
     if (!nextItem.entityId) {
         return [...items, nextItem];
@@ -165,19 +195,19 @@ function buildProfileFromSnapshot(baseProfile: AutoISFProfile, snapshot: ReplayS
 }
 
 export function createInitialSharedState(seed: ReplayRuntimeSeed): ReplaySharedState {
-    const seedSample: ReplaySharedGlucoseSample = {
-        time: seed.glucose.glucoseStatus.date,
-        bg: seed.glucose.glucoseStatus.glucose,
-        noise: seed.glucose.glucoseStatus.noise,
-    };
-
-    const glucoseSamples = [...seed.glucose.history.map((sample) => ({
-        entityId: sample.entityId,
-        time: sample.time,
-        bg: sample.glucose,
-        noise: sample.noise,
-        source: sample.source,
-    })), seedSample].sort((left, right) => left.time - right.time);
+    const glucoseSamples = seed.glucose.history.reduce<ReplaySharedGlucoseSample[]>((samples, sample) => {
+        return appendSharedGlucoseSample(samples, {
+            entityId: sample.entityId,
+            time: sample.time,
+            bg: sample.glucose,
+            noise: sample.noise,
+            source: sample.source,
+        });
+    }, []);
+    const seedSample = resolveSeedGlucoseAnchor(seed);
+    const seededGlucoseSamples = seedSample
+        ? appendSharedGlucoseSample(glucoseSamples, seedSample)
+        : glucoseSamples;
 
     return {
         activeTempTarget: seed.tempTargets.active ?? undefined,
@@ -201,8 +231,8 @@ export function createInitialSharedState(seed: ReplayRuntimeSeed): ReplaySharedS
             slopeFromMinDeviation: seed.meals.slopeFromMinDeviation,
             entries: (seed.meals.entries ?? []).map(cloneMealEntry),
         },
-        glucoseSamples,
-        glucoseUseFsl1MinuteRaw: seed.glucose.glucoseStatus.useFSL1minuteRaw ?? false,
+        glucoseSamples: seededGlucoseSamples,
+        glucoseUseFsl1MinuteRaw: seed.glucose.glucoseStatus?.useFSL1minuteRaw ?? false,
     };
 }
 

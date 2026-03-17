@@ -263,13 +263,20 @@ export function buildCanonicalEventIdentityKey(event: IdentityAwareCanonicalEven
         return undefined;
     }
 
-    return [
+    const identityParts = [
         event.family,
         event.kind,
         `ref:${identityRef}`,
         `action:${event.action ?? ''}`,
         `lifecycle:${event.lifecycle ?? ''}`,
-    ].join('|');
+    ];
+
+    if (event.kind === 'pump_enact') {
+        const pumpEnactEvent = event as ReplayCanonicalPumpEnactEvent;
+        identityParts.push(`commandType:${pumpEnactEvent.commandType}`);
+    }
+
+    return identityParts.join('|');
 }
 
 function getCanonicalEventExactDedupeKey(event: IdentityAwareCanonicalEvent): string {
@@ -301,66 +308,104 @@ export function dedupeCanonicalIdentityEvents<T extends IdentityAwareCanonicalEv
 }
 
 export function collectCanonicalOverlapDiagnostics(events: readonly IdentityAwareCanonicalEvent[]): ReplayDiagnostic[] {
-    const diagnostics: ReplayDiagnostic[] = [];
-    const duplicateDiagnosticsSeen = new Set<string>();
-    const conflictDiagnosticsSeen = new Set<string>();
-    const exactEventIndex = new Map<string, IdentityAwareCanonicalEvent>();
-    const identityPayloadIndex = new Map<string, string>();
+     const diagnostics: ReplayDiagnostic[] = [];
+     const duplicateDiagnosticsSeen = new Set<string>();
+     const conflictDiagnosticsSeen = new Set<string>();
+     const exactEventIndex = new Map<string, IdentityAwareCanonicalEvent>();
+     const identityPayloadIndex = new Map<string, string>();
+     const identityPayloadDetailsIndex = new Map<string, { event: IdentityAwareCanonicalEvent; payloadFingerprint: string }>();
 
-    for (const event of events) {
-        const exactKey = getCanonicalEventExactDedupeKey(event);
-        const payloadFingerprint = buildCanonicalEventPayloadFingerprint(event);
-        const identityKey = buildCanonicalEventIdentityKey(event);
-        const exactMatch = exactEventIndex.get(exactKey);
+     for (const event of events) {
+         const exactKey = getCanonicalEventExactDedupeKey(event);
+         const payloadFingerprint = buildCanonicalEventPayloadFingerprint(event);
+         const identityKey = buildCanonicalEventIdentityKey(event);
+         const exactMatch = exactEventIndex.get(exactKey);
 
-        if (exactMatch && exactMatch.provenance.sourceOrder !== event.provenance.sourceOrder) {
-            const diagnosticKey = `${exactKey}|duplicate`;
-            if (!duplicateDiagnosticsSeen.has(diagnosticKey)) {
-                duplicateDiagnosticsSeen.add(diagnosticKey);
-                diagnostics.push({
-                    code: 'concatenated_overlap_deduped',
-                    message: `Deduped overlapping ${event.kind} event across concatenated sources using ${identityKey ? 'stable entity identity' : 'structural fallback'}.`,
-                    severity: 'warning',
-                    line: event.provenance.line,
-                    ingestOrder: event.provenance.ingestOrder,
-                    event: event.provenance.rawEvent,
-                    source: event.provenance.source,
-                    sourceName: event.provenance.sourceName,
-                    sourceOrder: event.provenance.sourceOrder,
-                });
-            }
-        }
+         if (exactMatch && exactMatch.provenance.sourceOrder !== event.provenance.sourceOrder) {
+             const diagnosticKey = `${exactKey}|duplicate`;
+             if (!duplicateDiagnosticsSeen.has(diagnosticKey)) {
+                 duplicateDiagnosticsSeen.add(diagnosticKey);
+                 diagnostics.push({
+                     code: 'concatenated_overlap_deduped',
+                     message: `Deduped overlapping ${event.kind} event across concatenated sources using ${identityKey ? 'stable entity identity' : 'structural fallback'}.`,
+                     severity: 'warning',
+                     line: event.provenance.line,
+                     ingestOrder: event.provenance.ingestOrder,
+                     event: event.provenance.rawEvent,
+                     source: event.provenance.source,
+                     sourceName: event.provenance.sourceName,
+                     sourceOrder: event.provenance.sourceOrder,
+                 });
+             }
+         }
 
-        if (identityKey) {
-            const priorPayloadFingerprint = identityPayloadIndex.get(identityKey);
-            if (priorPayloadFingerprint !== undefined && priorPayloadFingerprint !== payloadFingerprint) {
-                const diagnosticKey = `${identityKey}|conflict`;
-                if (!conflictDiagnosticsSeen.has(diagnosticKey)) {
-                    conflictDiagnosticsSeen.add(diagnosticKey);
-                    diagnostics.push({
-                    code: 'concatenated_overlap_conflict',
-                        message: `Conflicting overlapping ${event.kind} events share stable identity ${event.targetEntityId ?? event.entityId ?? 'unknown'} but disagree on canonical payload.`,
-                        severity: 'warning',
-                        line: event.provenance.line,
-                        ingestOrder: event.provenance.ingestOrder,
-                        event: event.provenance.rawEvent,
-                        source: event.provenance.source,
-                        sourceName: event.provenance.sourceName,
-                        sourceOrder: event.provenance.sourceOrder,
-                    });
-                }
-            } else if (priorPayloadFingerprint === undefined) {
-                identityPayloadIndex.set(identityKey, payloadFingerprint);
-            }
-        }
+         if (identityKey) {
+             const priorPayloadFingerprint = identityPayloadIndex.get(identityKey);
+             if (priorPayloadFingerprint !== undefined && priorPayloadFingerprint !== payloadFingerprint) {
+                 const diagnosticKey = `${identityKey}|conflict`;
+                 if (!conflictDiagnosticsSeen.has(diagnosticKey)) {
+                     conflictDiagnosticsSeen.add(diagnosticKey);
+                     const priorDetails = identityPayloadDetailsIndex.get(identityKey);
+                     const priorEvent = priorDetails?.event;
+                     const payloadDetails = buildPayloadDetailsForDiagnostic(event, priorEvent);
+                     diagnostics.push({
+                     code: 'concatenated_overlap_conflict',
+                         message: `Conflicting overlapping ${event.kind} events share stable identity ${event.targetEntityId ?? event.entityId ?? 'unknown'} but disagree on canonical payload.${payloadDetails ? ` Current payload: ${payloadDetails.current}${payloadDetails.prior ? `, Prior payload: ${payloadDetails.prior}` : ''}` : ''}`,
+                         severity: 'warning',
+                         line: event.provenance.line,
+                         ingestOrder: event.provenance.ingestOrder,
+                         event: event.provenance.rawEvent,
+                         source: event.provenance.source,
+                         sourceName: event.provenance.sourceName,
+                         sourceOrder: event.provenance.sourceOrder,
+                     });
+                 }
+             } else if (priorPayloadFingerprint === undefined) {
+                 identityPayloadIndex.set(identityKey, payloadFingerprint);
+                 identityPayloadDetailsIndex.set(identityKey, { event, payloadFingerprint });
+             }
+         }
 
-        if (!exactMatch) {
-            exactEventIndex.set(exactKey, event);
-        }
-    }
+         if (!exactMatch) {
+             exactEventIndex.set(exactKey, event);
+         }
+     }
 
-    return diagnostics;
-}
+     return diagnostics;
+ }
+
+function buildPayloadDetailsForDiagnostic(current: IdentityAwareCanonicalEvent, prior?: IdentityAwareCanonicalEvent): { current: string; prior?: string } | undefined {
+     if (!prior) {
+         return undefined;
+     }
+
+     const getPayloadSummary = (event: IdentityAwareCanonicalEvent): string => {
+         const eventRec = event as Record<string, unknown>;
+         
+         if (event.kind === 'pump_enact') {
+             const commandType = eventRec.commandType ?? 'unknown';
+             const status = eventRec.status ?? 'unknown';
+             const enacted = eventRec.enacted ? JSON.stringify(eventRec.enacted) : 'none';
+             const requested = eventRec.requested ? JSON.stringify(eventRec.requested) : 'none';
+             return `commandType=${commandType}, status=${status}, enacted=${enacted}, requested=${requested}`;
+         }
+         if (event.kind === 'bolus') {
+             const amount = eventRec.amount;
+             return `amount=${amount}`;
+         }
+         if (event.kind === 'temp_basal') {
+             const rate = eventRec.rate;
+             const duration = eventRec.duration;
+             return `rate=${rate}, duration=${duration}`;
+         }
+         return buildCanonicalEventPayloadFingerprint(event);
+     };
+
+     return {
+         current: getPayloadSummary(current),
+         prior: getPayloadSummary(prior),
+     };
+ }
 
 function getBucketPrecedence(bucket: ReplayEventBucket): number {
     if (bucket === 'seed.history') {

@@ -7,6 +7,11 @@ export default defineConfig({
 	server: {
 		fs: {
 			allow: [new URL('./packages/aaps-calc-engine', import.meta.url).pathname]
+		},
+		"watch": {
+			ignored
+				: ['**/.direnv/**', '**/.devenv/**', '**/node_modules/**']
+
 		}
 	},
 	test: {

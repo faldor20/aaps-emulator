@@ -259,6 +259,36 @@ export type RuntimeSeedBuildResult = {
     currentTempHasSafeAnchor: boolean;
 };
 
+type SeededGlucoseAnchor = {
+    entityId?: string;
+    time: number;
+    glucose: number;
+    noise?: number;
+    source?: string;
+};
+
+/**
+ * Runtime replay only needs one trustworthy glucose anchor at bootstrap time.
+ * A full glucoseStatus snapshot is optional for generic event-batch seeds, so we
+ * recover the current anchor from the latest seeded history sample when needed.
+ */
+function resolveSeedGlucoseAnchor(checkpoint: ReplaySeedCheckpoint): SeededGlucoseAnchor | undefined {
+    const status = checkpoint.payload.glucose.glucoseStatus;
+    if (status) {
+        return {
+            time: status.date,
+            glucose: status.glucose,
+            noise: status.noise,
+        };
+    }
+
+    const samplesAtOrBeforeSeed = checkpoint.payload.glucose.history
+        .filter((sample) => sample.time <= checkpoint.payload.glucose.atTime)
+        .sort((left, right) => left.time - right.time);
+
+    return samplesAtOrBeforeSeed.at(-1);
+}
+
 export function buildRuntimeSeedFromCheckpoint(
     checkpoint: ReplaySeedCheckpoint | undefined,
     options: { currentTempCoverageHasSafeAnchor?: boolean } = {},
@@ -274,8 +304,9 @@ export function buildRuntimeSeedFromCheckpoint(
     });
     const currentTempHasSafeAnchor = normalizedCurrentTemp.hasSafeAnchor
         && (options.currentTempCoverageHasSafeAnchor ?? true);
+    const glucoseAnchor = resolveSeedGlucoseAnchor(checkpoint);
 
-    if (!normalizedCurrentTemp.currentTemp || checkpoint.payload.profile.basalprofile.length === 0) {
+    if (!normalizedCurrentTemp.currentTemp || checkpoint.payload.profile.basalprofile.length === 0 || !glucoseAnchor) {
         return { seed: undefined, currentTempHasSafeAnchor };
     }
 
@@ -290,6 +321,14 @@ export function buildRuntimeSeedFromCheckpoint(
             profile: checkpoint.payload.profile,
             glucose: {
                 ...checkpoint.payload.glucose,
+                glucoseStatus: checkpoint.payload.glucose.glucoseStatus ?? {
+                    glucose: glucoseAnchor.glucose,
+                    noise: glucoseAnchor.noise ?? 0,
+                    delta: 0,
+                    short_avgdelta: 0,
+                    long_avgdelta: 0,
+                    date: glucoseAnchor.time,
+                },
                 history: checkpoint.payload.glucose.history ?? [],
             },
             insulin: {

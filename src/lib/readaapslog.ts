@@ -229,3 +229,15 @@ export function parseImportedLog(importedSources: readonly ImportedAnalysisSourc
 export function parseLog(log: string): ParsedAnalysisLog {
     return parseImportedLog(buildDefaultImportedSources(log));
 }
+
+/**
+ * Saved parsed logs can outlive runtime-contract changes across app versions.
+ * Rebuild the runtime contract on load so older cached parsed JSON picks up the
+ * current bootstrap-seed normalization rules.
+ */
+export function rehydrateParsedLog(parsedLog: ParsedAnalysisLog): ParsedAnalysisLog {
+    return {
+        ...parsedLog,
+        replayRuntime: buildReplayRuntimeContract(parsedLog),
+    };
+}

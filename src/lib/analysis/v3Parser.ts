@@ -45,6 +45,60 @@ function makeIso(timestamp: number): string {
     return new Date(timestamp).toISOString();
 }
 
+/**
+ * Rich invalid-event diagnostics make Android/emulator schema drift obvious
+ * without needing to reproduce the import in a debugger.
+ */
+function describeValue(value: unknown): string {
+    if (value === undefined) {
+        return 'undefined';
+    }
+    if (value === null) {
+        return 'null';
+    }
+    if (typeof value === 'string') {
+        return JSON.stringify(value);
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+        return String(value);
+    }
+
+    try {
+        return JSON.stringify(value);
+    } catch {
+        return String(value);
+    }
+}
+
+function describeTimestampIssue(value: unknown): string {
+    const normalized = typeof value === 'number' || typeof value === 'string'
+        ? normalizeTimestamp(value)
+        : undefined;
+    if (normalized !== undefined) {
+        return `present as ${describeValue(value)} -> ${normalized}`;
+    }
+    return `invalid (${describeValue(value)})`;
+}
+
+function describeFiniteNumberIssue(value: unknown): string {
+    return Number.isFinite(value) ? `present as ${describeValue(value)}` : `invalid (${describeValue(value)})`;
+}
+
+function buildInvalidV3DiagnosticMessage(baseMessage: string, details: Record<string, string>): string {
+    const renderedDetails = Object.entries(details)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('; ');
+    return `${baseMessage} Details: ${renderedDetails}.`;
+}
+
+function readUnknownField(value: unknown, key: string): unknown {
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+
+    return (value as Record<string, unknown>)[key];
+}
+
 function toReplayHistoryItem(item: ReplayInsulinHistoryEntryV3): ReplayHistoryItem | undefined {
     if (item.kind === 'bolus') {
         return {
@@ -240,7 +294,18 @@ export function applyV3Record(
         } else {
             pushDiagnostic(context, {
                 code: 'invalid_v3_top_level_bolus',
-                message: 'Dropped schema v3 treatment.bolus with invalid timestamp or amount.',
+                message: buildInvalidV3DiagnosticMessage(
+                    'Dropped schema v3 treatment.bolus with invalid timestamp or amount.',
+                    {
+                        recordTimestamp: describeTimestampIssue(record.timestamp),
+                        bolusTimestamp: describeTimestampIssue(record.bolus.timestamp),
+                        amount: describeFiniteNumberIssue(record.bolus.amount),
+                        action: describeValue(record.action),
+                        deliveryType: describeValue(record.bolus.deliveryType),
+                        androidTypeAlias: describeValue(readUnknownField(record.bolus, 'type')),
+                        entityId: describeValue(record.entityId),
+                    },
+                ),
                 severity: 'warning',
                 ...location,
                 event: record.event,
@@ -278,7 +343,21 @@ export function applyV3Record(
         } else {
             pushDiagnostic(context, {
                 code: 'invalid_v3_top_level_temp_basal',
-                message: 'Dropped schema v3 treatment.temp_basal with invalid timestamp, rate, or duration.',
+                message: buildInvalidV3DiagnosticMessage(
+                    'Dropped schema v3 treatment.temp_basal with invalid timestamp, rate, or duration.',
+                    {
+                        recordTimestamp: describeTimestampIssue(record.timestamp),
+                        startTime: describeTimestampIssue(record.tempBasal.startTime),
+                        rate: describeFiniteNumberIssue(record.tempBasal.rate),
+                        duration: describeFiniteNumberIssue(record.tempBasal.duration),
+                        durationMinutes: describeFiniteNumberIssue(readUnknownField(record.tempBasal, 'durationMinutes')),
+                        action: describeValue(record.action),
+                        tempType: describeValue(record.tempBasal.tempType),
+                        androidTypeAlias: describeValue(readUnknownField(record.tempBasal, 'type')),
+                        targetEntityId: describeValue(record.targetEntityId),
+                        entityId: describeValue(record.entityId),
+                    },
+                ),
                 severity: 'warning',
                 ...location,
                 event: record.event,
@@ -324,7 +403,18 @@ export function applyV3Record(
         if (timestamp === undefined || !Number.isFinite(record.glucoseSample.glucose)) {
             pushDiagnostic(context, {
                 code: 'invalid_v3_glucose_sample',
-                message: 'Dropped schema v3 glucose.sample with invalid time or glucose.',
+                message: buildInvalidV3DiagnosticMessage(
+                    'Dropped schema v3 glucose.sample with invalid time or glucose.',
+                    {
+                        recordTimestamp: describeTimestampIssue(record.timestamp),
+                        sampleTime: describeTimestampIssue(record.glucoseSample.time),
+                        glucose: describeFiniteNumberIssue(record.glucoseSample.glucose),
+                        action: describeValue(record.action),
+                        source: describeValue(record.glucoseSample.source),
+                        androidSampleSourceAlias: describeValue(readUnknownField(record.glucoseSample, 'sampleSource')),
+                        entityId: describeValue(record.entityId),
+                    },
+                ),
                 severity: 'warning',
                 ...location,
                 event: record.event,

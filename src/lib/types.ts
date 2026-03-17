@@ -383,7 +383,7 @@ export type ReplayInsulinSeedV3 = {
 
 export type ReplayGlucoseSeedV3 = {
     atTime: number;
-    glucoseStatus: Partial<GlucoseStatus> & Pick<GlucoseStatus, 'glucose' | 'noise' | 'delta' | 'short_avgdelta' | 'long_avgdelta' | 'date'>;
+    glucoseStatus?: Partial<GlucoseStatus> & Pick<GlucoseStatus, 'glucose' | 'noise' | 'delta' | 'short_avgdelta' | 'long_avgdelta' | 'date'>;
     history: Array<{
         entityId?: string;
         time: number;
@@ -654,6 +654,7 @@ export type ReplayRuntimeUnsupportedReasonCode =
     | 'missing_seed_profile_basal_schedule'
     | 'missing_seed_profile_snapshot'
     | 'missing_seed_running_mode'
+    | 'missing_seed_glucose_anchor'
     | 'seed_event_conflict'
     | 'continuity_conflict'
     | 'seed_contract_invalid'
@@ -1232,6 +1233,7 @@ export type ReplayValidationWarningCode =
     | 'missing_seed_profile_basal_schedule'
     | 'missing_seed_profile_snapshot'
     | 'missing_seed_running_mode'
+    | 'missing_seed_glucose_anchor'
     | 'missing_basal_profile'
     | 'seed_event_conflict'
     | 'seed_contract_invalid'

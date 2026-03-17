@@ -192,6 +192,8 @@ function mapRuntimeReasonToWarning(reasonCode: ReplayRuntimeUnsupportedReasonCod
             return { code: 'missing_seed_profile_snapshot', message: 'Replay seed effective profile snapshot is missing.' };
         case 'missing_seed_running_mode':
             return { code: 'missing_seed_running_mode', message: 'Replay seed running mode is missing.' };
+        case 'missing_seed_glucose_anchor':
+            return { code: 'missing_seed_glucose_anchor', message: 'Replay seed glucose anchor is missing.' };
         case 'seed_event_conflict':
             return { code: 'seed_event_conflict', message: 'Replay seed conflicts with top-level canonical events.' };
         case 'seed_contract_invalid':
