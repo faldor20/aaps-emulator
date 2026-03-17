@@ -340,7 +340,7 @@ function createBranchResult(step: DetermineBasalData, result: ReturnType<typeof 
         insulin: {
             iob: iobData[0]?.iob ?? 0,
             activity: iobData[0]?.activity ?? 0,
-            bgi: -((iobData[0]?.activity ?? 0) * result.variable_sens * 5),
+            bgi: -((iobData[0]?.activity ?? 0) * (result.variable_sens ?? step.profile.sens) * 5),
         },
         replayFidelity: fidelity,
         validation,
@@ -630,6 +630,16 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     }
 
     const shouldUseDerivedGlucose = input.mode === 'original' ? glucoseState.seeded : Boolean(glucoseState.lastDerivation);
+    const displayStep = shouldUseDerivedGlucose
+        ? deriveBranchStepInput(
+            input.frame,
+            state,
+            input.insulinConfig,
+            input.mode,
+            input.overrideProfile,
+            input.mode === 'emulated' ? undefined : glucoseState,
+        )
+        : undefined;
     const step = deriveBranchStepInput(
         input.frame,
         state,
@@ -639,7 +649,7 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
         shouldUseDerivedGlucose ? glucoseState : undefined,
     );
     const rawResult = determineBasal(step);
-    const displayResult = determineBasalUseProfileUnits(step);
+    const displayResult = determineBasalUseProfileUnits(displayStep ?? step);
     const validation = compareLoggedAndReplayed(input.frame.loggedResult, rawResult);
     const branch = createBranchResult(step, displayResult, step.iobData, input.fidelity, validation);
     // For the original branch this is validation/debug information. For the emulated

@@ -119,6 +119,29 @@ describe('prediction overlays', () => {
         expect(series.every((item) => `${item?.id}`.includes('original'))).toBe(true);
     });
 
+    it('handles nullish prediction arrays without crashing', () => {
+        const sparse = {
+            ...makeResult(),
+            og: {
+                ...makeResult().og,
+                predBGs: undefined,
+            },
+            emulated: {
+                ...makeResult().emulated!,
+                predBGs: undefined,
+            },
+        } satisfies EmulationResult;
+
+        const comparison = getPredictionComparison([sparse], new Date('2024-03-09T00:00:00Z'));
+        const overlay = buildPredictionOverlayOptions(comparison);
+        const datasets = Array.isArray(overlay.dataset) ? overlay.dataset : [overlay.dataset];
+        const series = Array.isArray(overlay.series) ? overlay.series : [overlay.series];
+
+        expect(comparison).toBeDefined();
+        expect(datasets).toHaveLength(0);
+        expect(series).toHaveLength(0);
+    });
+
     it('toggles one active comparison timestamp', () => {
         const selection: PredictionSelectionState = { activeTimestamp: null };
 

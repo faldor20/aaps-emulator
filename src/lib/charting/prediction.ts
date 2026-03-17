@@ -25,13 +25,13 @@ type PredictionBranchData = {
     reason: string;
     autoISFMessage: string;
     isMgDl: boolean;
-    iob: number;
-    activity: number;
-    bg: number;
-    eventualBG: number;
-    delta: number;
-    shortDelta: number;
-    longDelta: number;
+    iob?: number;
+    activity?: number;
+    bg?: number;
+    eventualBG?: number;
+    delta?: number;
+    shortDelta?: number;
+    longDelta?: number;
 };
 
 export type PredictionComparison = {
@@ -104,18 +104,18 @@ function getBranchData(mode: ReplayBranchMode, branch: EmulationBranch | undefin
             key,
             label,
             color,
-            points: predictionToPoints(branch?.predBGs[key], startTime),
+            points: predictionToPoints(branch?.predBGs?.[key], startTime),
         })),
         reason: formatReason(branch?.reason),
         autoISFMessage: branch?.autoISF_msg?.trim() ?? '',
         isMgDl,
-        iob: branch?.insulin.iob ?? 0,
-        activity: branch?.insulin.activity ?? 0,
-        bg: branch?.bg ?? 0,
-        eventualBG: branch?.eventualBG ?? 0,
-        delta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : 0,
-        shortDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : 0,
-        longDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : 0,
+        iob: branch?.insulin.iob,
+        activity: branch?.insulin.activity,
+        bg: branch?.bg,
+        eventualBG: branch?.eventualBG,
+        delta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : undefined,
+        shortDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : undefined,
+        longDelta: branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : undefined,
     };
 }
 

@@ -200,6 +200,35 @@ describe('resultDataSource', () => {
         expect(mapped.emulated_eventualBG).toBeUndefined();
         expect(mapped.emulated_activity).toBeUndefined();
     });
+
+    it('preserves missing branch values instead of coercing them to zero', () => {
+        const row: EmulationResult = {
+            ...makeReplayResult('2024-03-09T00:00:00Z'),
+            og: {
+                ...makeReplayResult('2024-03-09T00:00:00Z').og,
+                bg: undefined,
+                eventualBG: undefined,
+                targetBG: undefined,
+            },
+            emulated: {
+                ...makeReplayResult('2024-03-09T00:00:00Z').emulated!,
+                bg: undefined,
+                eventualBG: undefined,
+                effectiveBasalRate: undefined,
+            },
+            derived: undefined,
+        };
+
+        const dataset = resultDataSource([row]);
+        const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
+
+        expect(mapped.bg).toBeUndefined();
+        expect(mapped.emulated_bg).toBeUndefined();
+        expect(mapped.target).toBeUndefined();
+        expect(mapped.eventualBG).toBeUndefined();
+        expect(mapped.emulated_eventualBG).toBeUndefined();
+        expect(mapped.emulated_basal).toBeUndefined();
+    });
 });
 
 describe('main_chart_options', () => {
@@ -298,6 +327,31 @@ describe('main_chart_options', () => {
                 units: 0.15,
             },
         ]);
+    });
+
+    it('treats lowercase imported smb boluses as SMB markers', () => {
+        const chart = {
+            on() {
+                return undefined;
+            },
+        };
+
+        const options = main_chart_options({
+            results: [makeReplayResult('2024-03-09T00:00:00Z')],
+            bolusData: [
+                { id: 1, timestamp: new Date('2024-03-09T00:00:00Z').getTime(), amount: 0.5, type: 'smb', isBasalInsulin: false },
+                { id: 2, timestamp: new Date('2024-03-09T00:05:00Z').getTime(), amount: 1, type: 'normal', isBasalInsulin: false },
+            ],
+            chart: chart as never,
+            is_mg_dl: true,
+        });
+
+        const datasets = (options.dataset ?? []) as Array<{ id?: string; source?: Array<Record<string, unknown>> }>;
+        const smbDataset = datasets.find((dataset) => dataset.id === 'smb-data');
+        const bolusDataset = datasets.find((dataset) => dataset.id === 'bolus-data');
+
+        expect(smbDataset?.source).toEqual([{ time: '2024-03-09T00:00:00.000Z', units: 0.5 }]);
+        expect(bolusDataset?.source).toEqual([{ time: '2024-03-09T00:05:00.000Z', units: 1 }]);
     });
 
     it('plots effective basal rates from replay diagnostics across frames', () => {

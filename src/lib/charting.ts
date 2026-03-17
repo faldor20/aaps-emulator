@@ -20,6 +20,10 @@ type PredictionClickValue = {
     time?: string | number | Date;
 };
 
+function definedNumbers(values: Array<number | undefined>) {
+    return values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+}
+
 export type PredictionClickDetail = {
     componentType?: ECMouseEvent['componentType'];
     data?: unknown;
@@ -33,7 +37,7 @@ function makeLabelwithStalk(label: string, width: number, stalkLength: number) {
 
 function buildEmulatedSmbDataset(results: readonly EmulationResult[]) {
     return results
-        .filter((result) => (result.emulated?.units ?? 0) > 0)
+        .filter((result) => typeof result.emulated?.units === 'number' && result.emulated.units > 0)
         .map((result) => ({
             time: new Date(result.emulated!.deliverAt).toISOString(),
             units: result.emulated!.units,
@@ -159,7 +163,8 @@ export function main_chart(chartData: ChartData) {
             // Recompute auto max from latest data
             let datMax = 0;
             latestResults.forEach(v => {
-                datMax = Math.max(datMax, v.og.bg, v.og.eventualBG, v.emulated?.bg ?? 0, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
+                const rowMax = Math.max(...definedNumbers([v.og.bg, v.og.eventualBG, v.emulated?.bg, v.emulated?.eventualBG, v.derived?.emulatedBg]), 0);
+                datMax = Math.max(datMax, rowMax);
             });
             yMax = datMax * 1.3;
         }
@@ -184,9 +189,12 @@ export function resultDataSource(results: readonly EmulationResult[]): DatasetOp
     chartResultData = results.map((r) => {
         const ogFactors = parseAutoISFFactors(r.og.autoISF_msg ?? '');
         const emFactors = r.emulated ? parseAutoISFFactors(r.emulated.autoISF_msg ?? '') : undefined;
+        const observedBg = r.og.bg === 0 && r.og.glucoseStatus?.glucose !== undefined
+            ? r.og.glucoseStatus.glucose
+            : r.og.bg;
         return {
             time: r.og.currentTime.toISOString(),
-            bg: r.og.bg,
+            bg: observedBg,
             emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
             og_basal: r.og.effectiveBasalRate,
             emulated_basal: r.emulated?.effectiveBasalRate,
@@ -253,22 +261,16 @@ let drag_position = { time: 0, bg: 0 };
 export function main_chart_options({ results, bolusData, is_mg_dl, chart }: ChartData): EChartsOption {
 
 
-    const bolus_data = bolusData.filter(b => b.type !== "SMB").map(b => ({ time: new Date(b.timestamp).toISOString(), units: b.amount }));
-    const smb_data = bolusData.filter(b => b.type === "SMB").map(b => ({ time: new Date(b.timestamp).toISOString(), units: b.amount }));
+    const bolus_data = bolusData.filter(b => b.type.toLowerCase() !== "smb").map(b => ({ time: new Date(b.timestamp).toISOString(), units: b.amount }));
+    const smb_data = bolusData.filter(b => b.type.toLowerCase() === "smb").map(b => ({ time: new Date(b.timestamp).toISOString(), units: b.amount }));
     const bg_units=is_mg_dl? "mg/dL": "mmol/L";
 
     let max_bg= 0; 
     let max_units= 0; 
     // biome-ignore lint/complexity/noForEach: <explanation>
     results.forEach(v=>{
-        max_bg = Math.max(max_bg, v.og.bg, v.og.eventualBG, v.emulated?.bg ?? 0, v.emulated?.eventualBG ?? 0, v.derived?.emulatedBg ?? 0);
-        max_units = Math.max(
-            max_units,
-            v.og.insulin.iob,
-            v.emulated?.insulin.iob ?? 0,
-            v.og.effectiveBasalRate ?? 0,
-            v.emulated?.effectiveBasalRate ?? 0,
-        );
+        max_bg = Math.max(max_bg, Math.max(...definedNumbers([v.og.bg, v.og.eventualBG, v.emulated?.bg, v.emulated?.eventualBG, v.derived?.emulatedBg]), 0));
+        max_units = Math.max(max_units, Math.max(...definedNumbers([v.og.insulin.iob, v.emulated?.insulin.iob, v.og.effectiveBasalRate, v.emulated?.effectiveBasalRate]), 0));
     } );
 
     const bgYMax = bgDisplayMax.get() ?? max_bg * 1.3;

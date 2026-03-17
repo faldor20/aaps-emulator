@@ -5,6 +5,7 @@ import partialSeedLog from './fixtures/analysis-log.schema-v3.partial-seed.jsonl
 import seededLog from './fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import tempBasalLog from './fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import v3FoundationLog from './fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
+import analysisV3Log from '../../test-data/analysis-v3.log?raw';
 import { createImportedAnalysisSources, parseAnalysisImport } from './analysisImport';
 import { normalizeSavedLogEntry } from './indexdb';
 import { parseLog, rehydrateParsedLog } from './readaapslog';
@@ -322,6 +323,17 @@ describe('parseLog v3-only import handling', () => {
             duration: 0,
             rate: 0.9,
             minutesrunning: 0,
+        });
+    });
+
+    it('keeps determine-basal frame currentTemp neutral semantics normalized for mmol v3 logs', () => {
+        const parsed = parseLog(analysisV3Log);
+
+        expect(parsed.frames.length).toBeGreaterThan(0);
+        parsed.frames.forEach((frame) => {
+            if (frame.input.currentTemp.duration === 0) {
+                expect(frame.input.currentTemp.rate).toBeGreaterThan(0);
+            }
         });
     });
 

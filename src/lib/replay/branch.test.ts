@@ -4,6 +4,7 @@ import seededLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import determineOnlyLog from '../fixtures/analysis-log.schema-v3.determine-only.jsonl?raw';
 import tempBasalLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import v3FoundationLog from '../fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
+import analysisV3Log from '../../../test-data/analysis-v3.log?raw';
 import { parseLog } from '../readaapslog';
 import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
 import { runReplayEmulation } from './branch';
@@ -313,7 +314,7 @@ describe('runReplayEmulation', () => {
 
         expect(results[1].emulated).toBeDefined();
         expect(results[1].derived?.bgOffset ?? 0).toBeCloseTo(0, 6);
-        expect(results[1].derived?.emulatedBg ?? 0).toBeCloseTo(results[1].og.bg, 6);
+        expect(results[1].emulated?.bg).toBeCloseTo(results[1].derived?.emulatedBg ?? 0, 6);
     });
 
     it('exposes original validation separately from emulated divergence analysis', () => {
@@ -462,5 +463,24 @@ describe('runReplayEmulation', () => {
         expect(snapshot.effectiveProfile.target_bg).toBeDefined();
         expect(snapshot.activeRunningMode?.mode).toBeDefined();
         expect(snapshot.mealState.entries).toBeDefined();
+    });
+
+    it('keeps real analysis-v3 import data usable for replay-driven UI datasets', () => {
+        const parsed = parseLog(analysisV3Log);
+        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0]?.input.currentTime, {});
+
+        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
+        expect(results.length).toBeGreaterThan(0);
+        expect(results.some((result) => result.emulated)).toBe(true);
+
+        const observedBgValues = results.map((result) => result.og.bg ?? result.og.glucoseStatus?.glucose).filter((value): value is number => typeof value === 'number');
+        const emulatedBgValues = results.map((result) => result.emulated?.bg ?? result.derived?.emulatedBg).filter((value): value is number => typeof value === 'number');
+        const emulatedBasalValues = results.map((result) => result.emulated?.effectiveBasalRate).filter((value): value is number => typeof value === 'number');
+
+        expect(observedBgValues.length).toBe(results.length);
+        expect(new Set(observedBgValues).size).toBeGreaterThan(1);
+        expect(emulatedBgValues.length).toBeGreaterThan(0);
+        expect(new Set(emulatedBgValues).size).toBeGreaterThan(1);
+        expect(emulatedBasalValues.some((value) => value > 0)).toBe(true);
     });
 });

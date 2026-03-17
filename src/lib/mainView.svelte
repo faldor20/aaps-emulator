@@ -81,11 +81,23 @@
     function computeBgAutoMaxMmol(res: typeof $results): number {
       let m = 0;
       for (const r of res) {
-        m = Math.max(m, r.og.bg, r.og.eventualBG, r.emulated?.bg ?? 0, r.emulated?.eventualBG ?? 0, r.derived?.emulatedBg ?? 0);
+        m = Math.max(m, r.og.bg ?? 0, r.og.eventualBG ?? 0, r.emulated?.bg ?? 0, r.emulated?.eventualBG ?? 0, r.derived?.emulatedBg ?? 0);
       }
       const autoMg = Math.ceil(m * 1.3 / 10) * 10 || 400;
       // Clamp to slider range [8, 25] mmol/L
       return Math.min(25, Math.max(8, mgToMmol(autoMg)));
+    }
+
+    function formatMaybeNumber(value: number | undefined, digits: number) {
+      return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '--';
+    }
+
+    function formatSignedMaybeNumber(value: number | undefined, digits: number) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return '--';
+      }
+
+      return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
     }
 
     const bgAutoMaxMmol = $derived(computeBgAutoMaxMmol($results));
@@ -280,37 +292,37 @@
                   <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">BG</div>
-                      <div class="text-sm font-mono">{branch.bg.toFixed(1)} <span class="text-[10px]">{branch.isMgDl ? 'mg/dL' : 'mmol'}</span></div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.bg, 1)} <span class="text-[10px]">{branch.isMgDl ? 'mg/dL' : 'mmol'}</span></div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">IOB</div>
-                      <div class="text-sm font-mono">{branch.iob.toFixed(2)} <span class="text-[10px]">U</span></div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.iob, 2)} <span class="text-[10px]">U</span></div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Delta</div>
-                      <div class="text-sm font-mono {branch.delta >= 0 ? 'text-green-600' : 'text-red-600'}">
-                        {branch.delta >= 0 ? '+' : ''}{branch.delta.toFixed(1)}
+                      <div class="text-sm font-mono {typeof branch.delta === 'number' && branch.delta >= 0 ? 'text-green-600' : 'text-red-600'}">
+                        {formatSignedMaybeNumber(branch.delta, 1)}
                       </div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Eventual</div>
-                      <div class="text-sm font-mono">{branch.eventualBG.toFixed(1)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.eventualBG, 1)}</div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Short Δ</div>
-                      <div class="text-sm font-mono">{branch.shortDelta.toFixed(1)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.shortDelta, 1)}</div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Long Δ</div>
-                      <div class="text-sm font-mono">{branch.longDelta.toFixed(1)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.longDelta, 1)}</div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Activity</div>
-                      <div class="text-sm font-mono">{branch.activity.toFixed(4)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.activity, 4)}</div>
                     </div>
                     <div class="bg-slate-50 p-2 rounded border border-slate-100">
                       <div class="text-[10px] uppercase text-slate-500 font-bold">Target</div>
-                      <div class="text-sm font-mono">{branch.branch.targetBG.toFixed(1)}</div>
+                      <div class="text-sm font-mono">{formatMaybeNumber(branch.branch.targetBG, 1)}</div>
                     </div>
                   </div>
 

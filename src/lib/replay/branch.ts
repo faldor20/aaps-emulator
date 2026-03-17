@@ -126,13 +126,13 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 tick: '',
                 eventualBG: frame.loggedResult?.eventualBG ?? frame.input.glucoseStatus.glucose,
                 targetBG: frame.loggedResult?.targetBG ?? frame.input.profile.target_bg,
-                insulinReq: frame.loggedResult?.insulinReq ?? 0,
+                insulinReq: frame.loggedResult?.insulinReq,
                 deliverAt: new Date(frame.loggedResult?.deliverAt ?? frame.input.currentTime),
-                sensitivityRatio: frame.loggedResult?.sensitivityRatio ?? 1,
+                sensitivityRatio: frame.loggedResult?.sensitivityRatio,
                 variable_sens: frame.loggedResult?.variable_sens ?? frame.input.profile.sens,
-                predBGs: { IOB: [], ZT: [] },
+                predBGs: undefined,
                 COB: frame.input.mealData.mealCOB,
-                IOB: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob ?? 0,
+                IOB: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob,
                 reason: frame.loggedResult?.reason ?? '',
                 autoISF_msg: '',
                 units: frame.loggedResult?.units,
@@ -249,19 +249,17 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             emulatedBranchExecuted = true;
             emulatedState = emulatedFrame.state;
             emulatedPostSplitLoggedLoopDosingApplicationCount = emulatedState.loggedLoopDosingApplicationCount;
-            if (policy.shouldApplyOverride) {
-                emulatedState = {
-                    ...emulatedState,
-                    glucoseState: advanceBgReplay(emulatedFrame.glucoseState, {
-                        time: frame.input.currentTime,
-                        originalBg: originalFrame.state.sharedState.glucoseSamples.at(-1)?.bg ?? originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
-                        originalActivity: originalFrame.branch.insulin.activity,
-                        emulatedActivity: emulatedFrame.branch.insulin.activity,
-                        originalSensitivity: originalFrame.branch.variable_sens,
-                        emulatedSensitivity: emulatedFrame.branch.variable_sens,
-                    }),
-                };
-            }
+            emulatedState = {
+                ...emulatedState,
+                glucoseState: advanceBgReplay(emulatedFrame.glucoseState, {
+                    time: frame.input.currentTime,
+                    originalBg: originalFrame.state.sharedState.glucoseSamples.at(-1)?.bg ?? originalFrame.state.glucoseState.latest?.emulatedBg ?? frame.input.glucoseStatus.glucose,
+                    originalActivity: originalFrame.branch.insulin.activity,
+                    emulatedActivity: emulatedFrame.branch.insulin.activity,
+                    originalSensitivity: originalFrame.branch.variable_sens ?? frame.input.profile.sens,
+                    emulatedSensitivity: emulatedFrame.branch.variable_sens ?? frame.input.profile.sens,
+                }),
+            };
             emulatedBranch = emulatedFrame.branch;
             emulatedBranch = withBranchFidelity(emulatedBranch, applyGlucoseApproximationFidelity(fidelity, emulatedState.glucoseState));
             if (splitActivated) {

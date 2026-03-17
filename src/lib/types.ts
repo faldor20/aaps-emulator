@@ -161,17 +161,17 @@ export type AutoISFFactors = {
 
 export type DetermineBasalResult = {
     temp: string;
-    bg: number;
+    bg?: number;
     tick: string;
-    eventualBG: number;
-    targetBG: number;
-    insulinReq: number;
+    eventualBG?: number;
+    targetBG?: number;
+    insulinReq?: number;
     deliverAt: Date;
-    sensitivityRatio: number;
-    variable_sens: number;
-    predBGs: PredBGs;
-    COB: number;
-    IOB: number;
+    sensitivityRatio?: number;
+    variable_sens?: number;
+    predBGs?: PredBGs;
+    COB?: number;
+    IOB?: number;
     reason: string;
     autoISF_msg: string;
     autoISF_factors?: AutoISFFactors;
