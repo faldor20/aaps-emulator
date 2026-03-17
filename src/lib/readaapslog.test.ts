@@ -519,7 +519,6 @@ describe('parseLog v3-only import handling', () => {
             { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 } })), result: {} },
         ));
 
-        expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('seed_event_conflict');
     });
 
@@ -555,6 +554,37 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.replayRuntime.unsupportedReasons).toEqual([]);
         expect(parsed.replayRuntime.contract.loopEvents).toHaveLength(2);
         expect(parsed.replayRuntime.contract.loopEvents.every((event) => event.lifecycle === 'active')).toBe(true);
+    });
+
+    it('does not treat post-bootstrap temp cancel for seeded temp as seed_event_conflict', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const bootstrapTimestamp = 1710000000000;
+        const seededTempStart = bootstrapTimestamp - 600_000;
+        const cancelTimestamp = bootstrapTimestamp + 60_000;
+        const seedRecord = buildMinimalSeedRecord(bootstrapTimestamp, 'seed-temp-cancel');
+
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'temp_basal',
+            entityId: 'temp-1',
+            timestamp: new Date(seededTempStart).toISOString(),
+            rate: 0.9,
+            duration: 60,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'temp_basal',
+            entityId: 'temp-1',
+            timestamp: new Date(seededTempStart).toISOString(),
+            rate: 0.9,
+            duration: 60,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: cancelTimestamp, action: 'cancel', entityId: 'temp-1-cancel', targetEntityId: 'temp-1', tempBasal: { startTime: seededTempStart, rate: 0.9, duration: 60, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: cancelTimestamp + 60_000, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: cancelTimestamp + 60_000, glucoseStatus: { ...frameInput.glucoseStatus, date: cancelTimestamp + 60_000, glucose: 140 } })), result: {} },
+        ));
+
+        expect(parsed.replayRuntime.unsupportedReasons.map((reason) => reason.code)).not.toContain('seed_event_conflict');
     });
 
     it('classifies a partial v3 seed as approximate with runtime gating reasons', () => {

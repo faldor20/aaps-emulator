@@ -1268,6 +1268,7 @@ export type ReplayEmulationStatus = 'not_run' | 'aligned_with_original' | 'diver
 
 export type ReplayValidationSections = {
     runtimeUnsupported: ReplayValidationWarning[];
+    runtimeNotes: ReplayValidationWarning[];
     importFidelity: ReplayValidationWarning[];
     checkpointContinuity: ReplayValidationWarning[];
     originalParity: ReplayValidationWarning[];

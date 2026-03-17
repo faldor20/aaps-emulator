@@ -122,6 +122,7 @@
 
     function formatSectionTitle(key: string): string {
       if (key === 'runtimeUnsupported') return 'Unsupported replay';
+      if (key === 'runtimeNotes') return 'Replay support notes';
       if (key === 'importFidelity') return 'Import coverage';
       if (key === 'originalParity') return 'Original parity';
       if (key === 'emulatedDivergence') return 'Emulated divergence';

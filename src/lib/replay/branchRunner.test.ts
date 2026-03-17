@@ -413,6 +413,34 @@ describe('branch runner', () => {
         });
     });
 
+    it('updates shared meal lastBolusTime from same-timestamp bolus timeline entries', () => {
+        const currentTime = localTimestamp(6, 45);
+        const frame = buildFrame(currentTime, 0.95);
+        const state = {
+            ...createInitialBranchState(buildSeed()),
+            lastProcessedTime: currentTime,
+            activeTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
+        };
+
+        const nextState = applyTimelineEntriesToState(state, [buildBolusTimelineEntry(currentTime)], frame.input.profile);
+
+        expect(nextState.sharedState.mealState.lastBolusTime).toBe(currentTime);
+    });
+
+    it('updates shared meal lastBolusTime from appended result history items', () => {
+        const currentTime = localTimestamp(6, 50);
+        const frame = buildFrame(currentTime, 0.95);
+        const state = {
+            ...createInitialBranchState(buildSeed()),
+            lastProcessedTime: currentTime,
+            activeTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
+        };
+
+        const nextState = appendResultEvents(state, [buildBolusTimelineEntry(currentTime).payload.historyItem], frame.input.profile);
+
+        expect(nextState.sharedState.mealState.lastBolusTime).toBe(currentTime);
+    });
+
     it('does not apply runtime treatments when replay is unsupported', () => {
         const parsed = parseLog(determineOnlyLog);
         const timeline = buildCanonicalReplayTimeline(parsed);

@@ -7,6 +7,7 @@ import type {
     ReplayCanonicalEffectiveProfileSwitchEvent,
     ReplayCanonicalEventBase,
     ReplayCanonicalFixedEvent,
+    ReplayHistoryItem,
     ReplayCanonicalGlucoseEvent,
     ReplayCanonicalRunningModeEvent,
     ReplayCanonicalTempTargetEvent,
@@ -124,6 +125,32 @@ function normalizeMealState(mealState: ReplaySharedMealState): ReplaySharedMealS
         lastCarbTime: lastCarbTime ?? mealState.lastCarbTime,
         entries: sortedEntries,
     };
+}
+
+function getHistoryItemTimestamp(item: ReplayHistoryItem): number {
+    if ('eventType' in item && item.eventType === 'Temp Basal') {
+        return new Date(item.timestamp).getTime();
+    }
+
+    return new Date(item.timestamp).getTime();
+}
+
+function applyHistoryItemsToMealState(mealState: ReplaySharedMealState, historyItems: readonly ReplayHistoryItem[]): ReplaySharedMealState {
+    let nextMealState = mealState;
+
+    for (const item of historyItems) {
+        if ('_type' in item && item._type === 'Bolus') {
+            const bolusTime = getHistoryItemTimestamp(item);
+            nextMealState = {
+                ...nextMealState,
+                lastBolusTime: nextMealState.lastBolusTime === undefined
+                    ? bolusTime
+                    : Math.max(nextMealState.lastBolusTime, bolusTime),
+            };
+        }
+    }
+
+    return nextMealState;
 }
 
 function appendSharedGlucoseSample(samples: readonly ReplaySharedGlucoseSample[], sample: ReplaySharedGlucoseSample): ReplaySharedGlucoseSample[] {
@@ -452,6 +479,17 @@ export function deriveMealDataFromSharedState(frameInput: DetermineBasalData['me
         bwCarbs: sharedState.mealState.bwCarbs ?? frameInput.bwCarbs,
         slopeFromMaxDeviation: sharedState.mealState.slopeFromMaxDeviation ?? frameInput.slopeFromMaxDeviation,
         slopeFromMinDeviation: sharedState.mealState.slopeFromMinDeviation ?? frameInput.slopeFromMinDeviation,
+    };
+}
+
+export function applyHistoryItemsToSharedState(sharedState: ReplaySharedState, historyItems: readonly ReplayHistoryItem[]): ReplaySharedState {
+    if (historyItems.length === 0) {
+        return sharedState;
+    }
+
+    return {
+        ...sharedState,
+        mealState: applyHistoryItemsToMealState(sharedState.mealState, historyItems),
     };
 }
 

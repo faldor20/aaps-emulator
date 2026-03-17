@@ -13,6 +13,7 @@ import { compareLoggedAndReplayed } from './branchComparison';
 import { advanceTimelineCursorPastTime, createReplayTimelineCursor, getTimelineEntriesAtTime, takeTimelineFamilySliceThroughTime, takeTimelineSliceBeforeTime } from './timeline';
 import { applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, updateOriginalGlucoseState } from './glucoseReplay';
 import {
+    applyHistoryItemsToSharedState,
     applyFixedTimelineEntries,
     applyGlucoseTimelineEntries,
     cloneSharedState,
@@ -476,6 +477,7 @@ export function advanceBranchStateToTime(state: ReplayBranchState, timeline: Rep
     const { entries: slice, cursor } = takeTimelineSliceBeforeTime(nextState.timelineCursor, frameTime, timeline.loopControlledEntries);
     for (const entry of slice) {
         nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
+        nextState.sharedState = applyHistoryItemsToSharedState(nextState.sharedState, [entry.payload.historyItem]);
         nextState.appliedTreatments.push(entry);
         nextState.loggedLoopDosingApplicationCount += 1;
     }
@@ -505,6 +507,7 @@ export function applyTimelineEntriesToState(state: ReplayBranchState, entries: R
 
     for (const entry of entries) {
         nextState.treatmentStore = appendReplayHistory(nextState.treatmentStore, [entry.payload.historyItem]);
+        nextState.sharedState = applyHistoryItemsToSharedState(nextState.sharedState, [entry.payload.historyItem]);
         nextState.appliedTreatments.push(entry);
         nextState.loggedLoopDosingApplicationCount += 1;
     }
@@ -584,6 +587,7 @@ export function appendResultEvents(state: ReplayBranchState, historyItems: Repla
 
     return {
         ...state,
+        sharedState: applyHistoryItemsToSharedState(state.sharedState, historyItems),
         treatmentStore,
         activeTemp: state.lastProcessedTime === undefined
             ? state.activeTemp

@@ -164,6 +164,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         frames: replayFrames,
         sections: {
             runtimeUnsupported: [],
+            runtimeNotes: [],
             importFidelity: [],
             checkpointContinuity: [],
             originalParity: [],
@@ -332,6 +333,38 @@ function collectRuntimeUnsupportedWarnings(report: ReplayValidationReport): Repl
     return dedupeWarnings(warnings);
 }
 
+function collectRuntimeSupportNotes(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationWarning[] {
+    const warnings: ReplayValidationWarning[] = [];
+
+    if (report.runtime.mode === 'validation_only_unsupported') {
+        const unsupportedLoopKinds = new Set(parsedLog.loopEvents
+            .filter((event) => event.kind !== 'bolus' && event.kind !== 'temp_basal')
+            .map((event) => event.kind));
+
+        if (unsupportedLoopKinds.size > 0) {
+            warnings.push({
+                code: 'runtime_support_note_loop_families',
+                message: `Exact runtime replay currently supports only bolus and temp_basal loop families; imported unsupported families: ${Array.from(unsupportedLoopKinds).sort().join(', ')}.`,
+            });
+        }
+    }
+
+    warnings.push({
+        code: 'runtime_support_note_checkpoint_meals',
+        message: 'Checkpoint meal continuity currently validates meal entries and lastBolusTime only; exact mealCOB/carbs snapshot parity is not yet modeled.',
+    });
+    warnings.push({
+        code: 'runtime_support_note_checkpoint_temp_rounding',
+        message: 'Checkpoint active temp continuity allows up to 1 minute of duration drift because runtime temp state is reconstructed from minute-rounded history timestamps.',
+    });
+    warnings.push({
+        code: 'runtime_support_note_extended_bolus',
+        message: 'Exact runtime replay does not yet model extended_bolus loop delivery as an executable runtime family.',
+    });
+
+    return dedupeWarnings(warnings);
+}
+
 function collectImportFidelityWarnings(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationWarning[] {
     const warnings: ReplayValidationWarning[] = report.runtime.mode === 'exact_replay_supported'
         ? (report.fidelity.codes ?? [])
@@ -445,6 +478,7 @@ function collectPumpEnactmentWarnings(parsedLog: ParsedAnalysisLog, report: Repl
 function buildValidationSections(parsedLog: ParsedAnalysisLog, report: ReplayValidationReport): ReplayValidationSections {
     return {
         runtimeUnsupported: collectRuntimeUnsupportedWarnings(report),
+        runtimeNotes: collectRuntimeSupportNotes(parsedLog, report),
         importFidelity: collectImportFidelityWarnings(parsedLog, report),
         checkpointContinuity: collectCheckpointContinuityWarnings(parsedLog),
         originalParity: collectOriginalParityWarnings(report),
@@ -457,6 +491,8 @@ function formatSectionHeading(key: keyof ReplayValidationSections): string {
     switch (key) {
         case 'runtimeUnsupported':
             return 'Runtime unsupported';
+        case 'runtimeNotes':
+            return 'Runtime notes';
         case 'importFidelity':
             return 'Import fidelity';
         case 'checkpointContinuity':
@@ -498,6 +534,7 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
             ...summaryWithRuntimeStatus,
             warnings: dedupeWarnings([
                 ...sections.runtimeUnsupported,
+                ...sections.runtimeNotes,
                 ...sections.importFidelity,
                 ...sections.checkpointContinuity,
                 ...sections.originalParity,
@@ -525,6 +562,7 @@ export function summarizeValidationWarnings(report: ReplayValidationReport): str
 export function formatValidationSections(report: ReplayValidationReport): string[] {
     const orderedSections: (keyof ReplayValidationSections)[] = [
         'runtimeUnsupported',
+        'runtimeNotes',
         'importFidelity',
         'checkpointContinuity',
         'originalParity',

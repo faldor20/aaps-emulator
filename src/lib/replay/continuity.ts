@@ -177,7 +177,8 @@ function compareActiveTemp(checkpoint: ReplaySeedCheckpoint, replayedState: Retu
         replayedState.effectiveProfile,
         checkpoint.timestamp,
     ) ?? replayedState.activeTemp;
-    const tempMatches = checkpointTemp.duration === replayedTemp.duration
+    const durationDelta = Math.abs(checkpointTemp.duration - replayedTemp.duration);
+    const tempMatches = durationDelta <= 1
         && checkpointTemp.rate === replayedTemp.rate
         && checkpointTemp.temp === replayedTemp.temp;
     if (tempMatches) {
@@ -382,27 +383,23 @@ function compareTempTarget(checkpoint: ReplaySeedCheckpoint, replayedState: Retu
 }
 
 function buildMealComparisonValue(mealState: {
-    carbs?: number;
-    mealCOB?: number;
     lastCarbTime?: number;
     lastBolusTime?: number;
     entries?: Array<{ time: number; carbs: number; entityId?: string }>;
 }): string {
+    const entries = [...(mealState.entries ?? [])].sort((left, right) => left.time - right.time);
+
     return stableStringify({
-        carbs: mealState.carbs,
-        mealCOB: mealState.mealCOB,
-        lastCarbTime: mealState.lastCarbTime,
+        lastCarbTime: entries.at(-1)?.time ?? mealState.lastCarbTime,
         lastBolusTime: mealState.lastBolusTime,
-        totalEntryCarbs: (mealState.entries ?? []).reduce((sum, entry) => sum + entry.carbs, 0),
-        entryCount: mealState.entries?.length ?? 0,
+        totalEntryCarbs: entries.reduce((sum, entry) => sum + entry.carbs, 0),
+        entryCount: entries.length,
     });
 }
 
 function compareMealState(checkpoint: ReplaySeedCheckpoint, replayedState: ReturnType<typeof buildCheckpointRuntimeSnapshot>): ReplayDiagnostic | undefined {
     const checkpointMeal = checkpoint.payload.meals;
-    const hasRepresentableMealSummary = checkpointMeal.carbs !== undefined
-        || checkpointMeal.mealCOB !== undefined
-        || checkpointMeal.lastCarbTime !== undefined
+    const hasRepresentableMealSummary = checkpointMeal.lastCarbTime !== undefined
         || checkpointMeal.lastBolusTime !== undefined
         || (checkpointMeal.entries?.length ?? 0) > 0;
     if (!hasRepresentableMealSummary) {

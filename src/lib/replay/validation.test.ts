@@ -97,6 +97,82 @@ describe('replay validation reporting', () => {
         expect(report.sections.importFidelity.every((warning) => !warning.message.includes('Checkpoint'))).toBe(true);
     });
 
+    it('tolerates one-minute checkpoint active temp duration drift', () => {
+        const parsed = parseLog([
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000000000,
+                replaySeed: {
+                    source: 'seed-a',
+                    coverage: {
+                        insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'export_start' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000000000, glucoseStatus: { glucose: 140, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000000000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'temp_basal', timestamp: '2024-03-09T16:00:31.000Z', rate: 1.2, duration: 30 }],
+                        history24: [{ kind: 'temp_basal', timestamp: '2024-03-09T16:00:31.000Z', rate: 1.2, duration: 30 }],
+                        currentTemp: { temp: 'absolute', duration: 29, rate: 1.2, minutesrunning: 1 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000000000 } },
+                },
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'aps.determine_basal',
+                timestamp: 1710000000000,
+                algorithm: 'AUTO_ISF',
+                inputs: JSON.parse(JSON.stringify(parseLog(tempBasalLog).frames[0].input)),
+                result: {},
+            }),
+            JSON.stringify({
+                schemaVersion: 3,
+                event: 'replay.seed',
+                timestamp: 1710000600000,
+                replaySeed: {
+                    source: 'seed-b',
+                    coverage: {
+                        insulinHistory: 'complete', insulinHistory24h: 'complete', currentTemp: 'complete', extendedBolus: 'missing', basalProfile: 'complete', glucoseHistory: 'complete', mealState: 'complete', tempTargets: 'complete', runningMode: 'complete', sensitivityState: 'missing', activityState: 'missing', pumpEnactment: 'missing',
+                    },
+                    continuity: { reason: 'manual_export' },
+                    profile: { basalprofile: [{ minutes: 0, rate: 0.9 }], current_basal: 0.9, target_bg: 100, min_bg: 90, max_bg: 110, sens: 45, carb_ratio: 9, dia: 9, profile: { target_bg: 100, sens: 45 } },
+                    glucose: { atTime: 1710000600000, glucoseStatus: { glucose: 145, noise: 0, delta: 1, short_avgdelta: 1, long_avgdelta: 1, date: 1710000600000 }, history: [] },
+                    insulin: {
+                        history: [{ kind: 'temp_basal', timestamp: '2024-03-09T16:00:31.000Z', rate: 1.2, duration: 30 }],
+                        history24: [{ kind: 'temp_basal', timestamp: '2024-03-09T16:00:31.000Z', rate: 1.2, duration: 30 }],
+                        currentTemp: { temp: 'absolute', duration: 20, rate: 1.2, minutesrunning: 10 },
+                    },
+                    meals: { carbs: 0, mealCOB: 0, lastCarbTime: 0, lastBolusTime: 0, entries: [] },
+                    tempTargets: { history: [] },
+                    runningMode: { active: { mode: 'CLOSED_LOOP', startTime: 1710000600000 } },
+                },
+            }),
+        ].join('\n'));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(report.sections.checkpointContinuity.map((warning) => warning.code)).not.toContain('checkpoint_temp_conflict');
+    });
+
+    it('surfaces replay support notes about current emulator limits', () => {
+        const parsed = parseLog(tempBasalLog.replace(
+            '{"schemaVersion":3,"event":"treatment.bolus"',
+            '{"schemaVersion":3,"event":"treatment.extended_bolus","action":"start","entityId":"eb-x","extendedBolus":{"startTime":1710000660000,"amount":0.5,"duration":30,"isEmulatingTempBasal":false}}\n{"schemaVersion":3,"event":"treatment.bolus"'
+        ));
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+
+        expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
+            'runtime_support_note_loop_families',
+            'runtime_support_note_checkpoint_meals',
+            'runtime_support_note_checkpoint_temp_rounding',
+            'runtime_support_note_extended_bolus',
+        ]));
+        expect(summarizeValidationWarnings(report)).toContain('Checkpoint meal continuity currently validates meal entries and lastBolusTime only; exact mealCOB/carbs snapshot parity is not yet modeled.');
+    });
+
     it('includes checkpoint split diagnostics in checkpoint continuity reporting', () => {
         const firstFrame = parseLog(tempBasalLog).frames[0];
         const parsed = parseLog([

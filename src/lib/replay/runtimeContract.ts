@@ -29,7 +29,15 @@ function pushReason(
  * Rejects logs where the replay seed and top-level events disagree about insulin
  * history at the same timestamp. Runtime replay needs one deterministic treatment story.
  */
-function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[]): boolean {
+function getLifecycleOccurrenceTime(event: ReplayCanonicalEvent): number {
+    if (event.lifecycle === 'active') {
+        return event.timestamp;
+    }
+
+    return event.provenance.recordTimestamp ?? event.timestamp;
+}
+
+function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[], bootstrapTimestamp: number | undefined): boolean {
     const seedEvents = events.filter((event) => event.bucket !== 'top_level' && event.includedInMergedHistory);
     const topLevelEvents = events.filter((event) => event.bucket === 'top_level' && event.includedInMergedHistory);
     const topLevelIndex = new Map<string, Set<string>>();
@@ -50,6 +58,11 @@ function hasSeedEventConflict(events: readonly ReplayCanonicalEvent[]): boolean 
         }
 
         if (event.lifecycle !== 'active') {
+            const conflictTime = getLifecycleOccurrenceTime(event);
+            if (bootstrapTimestamp !== undefined && conflictTime > bootstrapTimestamp) {
+                continue;
+            }
+
             const lifecycleKeys = lifecycleConflictIndex.get(key) ?? new Set<string>();
             const conflictIdentityKey = buildEventIdentityRef(event);
             if (conflictIdentityKey) {
@@ -176,7 +189,7 @@ export function buildReplayRuntimeContract(parsedLog: ParsedAnalysisLog): Replay
         pushReason(reasons, 'seed_contract_invalid', 'Replay seed currentTemp does not have a safe anchor.');
     }
 
-    if (hasSeedEventConflict(parsedLog.canonicalEvents)) {
+    if (hasSeedEventConflict(parsedLog.canonicalEvents, bootstrapSeed?.timestamp)) {
         pushReason(reasons, 'seed_event_conflict', 'Replay seed conflicts with top-level canonical events.');
     }
 
