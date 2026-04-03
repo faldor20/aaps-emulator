@@ -390,12 +390,11 @@
                     class="mt-4 rounded-lg border border-yellow-200 bg-yellow-50 p-4 text-sm text-yellow-800"
                 >
                     <strong class="font-semibold text-yellow-900">Note:</strong>
-                    The emulation will stop if you have changed the target BG,
-                    ISF, or
-                    <code class="text-xs font-mono">bg_accel_isf_weight</code> and
-                    those values change in the original data. This is because it's
-                    not clear what the emulation should do when your overrides conflict
-                    with differing baseline values.
+                    The counterfactual branch only continues while the logged profile
+                    keeps the same value for every field you changed in the override
+                    editor. If any edited setting later changes in the original data,
+                    the emulator stops at that frame and marks it as an override
+                    conflict instead of guessing how the override should continue.
                 </div>
             </div>
         </div>

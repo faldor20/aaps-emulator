@@ -34,31 +34,32 @@ export type ReplayInspectionSummaryRow = {
     time?: number;
     timeIso?: string;
     canInspect: boolean;
+    inspectLabel?: string;
 };
 
 export type ReplayInspectorViewModel = {
     rows: ReplayInspectionSummaryRow[];
     support?: ReplayInspectionModel['support'];
 } & (
-    | {
-        kind: 'empty';
-        title: string;
-        message: string;
-    }
-    | {
-        kind: 'selected';
-        selection: ReplayInspectionSelection;
-        selectionSourceLabel: string;
-        selectedFrame: ReplaySelectedFrameInspection;
-    }
-    | {
-        kind: 'unavailable';
-        selection: ReplayInspectionSelection;
-        selectionSourceLabel: string;
-        message: string;
-        preservedFrame?: ReplaySelectedFrameInspection;
-    }
-);
+        | {
+            kind: 'empty';
+            title: string;
+            message: string;
+        }
+        | {
+            kind: 'selected';
+            selection: ReplayInspectionSelection;
+            selectionSourceLabel: string;
+            selectedFrame: ReplaySelectedFrameInspection;
+        }
+        | {
+            kind: 'unavailable';
+            selection: ReplayInspectionSelection;
+            selectionSourceLabel: string;
+            message: string;
+            preservedFrame?: ReplaySelectedFrameInspection;
+        }
+    );
 
 export type ReplayInspectorViewModelInput = {
     parsedLog?: ParsedAnalysisLog;
@@ -153,23 +154,68 @@ function summarizeInspectionEvent(
         case 'no_logged_reference':
             return 'No logged determine-basal result was available for this comparison.';
         case 'within_tolerance':
-            return 'No first drift frame was found in the imported logged baseline.';
+            return 'Original replay stayed within tolerance for every inspectable logged frame.';
         case 'drift_detected':
             return 'First logged-baseline drift frame is available for detailed inspection.';
         case 'not_run':
             return 'Counterfactual emulation did not execute for this replay.';
         case 'aligned':
-            return 'No first emulated divergence frame was found.';
+            return 'Counterfactual replay remained aligned with the original branch for every inspectable frame.';
         case 'diverged':
-            return 'First emulated divergence frame is available for detailed inspection.';
+            return 'First counterfactual divergence frame is available for detailed inspection.';
         case 'stopped':
             return event.counterfactualStop?.message
                 ?? 'Counterfactual replay stopped at a logged override conflict.';
     }
 }
 
+function inspectLabelForStatus(
+    status: ReplayInspectionStatus,
+): string | undefined {
+    switch (status) {
+        case 'drift_detected':
+            return 'Inspect drift frame';
+        case 'diverged':
+            return 'Inspect divergence frame';
+        case 'stopped':
+            return 'Inspect stop frame';
+        default:
+            return undefined;
+    }
+}
+
+function describeStatusCardSelection(
+    key: ReplayInspectionSummaryKey,
+    rows: readonly ReplayInspectionSummaryRow[],
+): string {
+    const row = rows.find((candidate) => candidate.key === key);
+    if (!row) {
+        return key === 'firstOriginalDrift'
+            ? 'original parity row'
+            : 'counterfactual status row';
+    }
+
+    if (row.key === 'firstOriginalDrift') {
+        return row.status === 'drift_detected'
+            ? 'original drift row'
+            : 'original parity row';
+    }
+
+    switch (row.status) {
+        case 'aligned':
+            return 'counterfactual alignment row';
+        case 'diverged':
+            return 'counterfactual divergence row';
+        case 'stopped':
+            return 'counterfactual stop row';
+        default:
+            return 'counterfactual status row';
+    }
+}
+
 export function describeReplayInspectionOrigin(
     origin: ReplayInspectionSelectionOrigin | null,
+    rows: readonly ReplayInspectionSummaryRow[] = [],
 ): string {
     if (!origin) {
         return 'selection';
@@ -179,9 +225,7 @@ export function describeReplayInspectionOrigin(
         return 'chart selection';
     }
 
-    return origin.key === 'firstOriginalDrift'
-        ? 'original drift row'
-        : 'emulated divergence row';
+    return describeStatusCardSelection(origin.key, rows);
 }
 
 function toSummaryRow(
@@ -199,6 +243,7 @@ function toSummaryRow(
         time: event.time,
         timeIso: event.timeIso,
         canInspect: typeof event.time === 'number',
+        inspectLabel: inspectLabelForStatus(event.status),
     };
 }
 
@@ -243,7 +288,7 @@ export function buildReplayInspectorViewModel(
                 ? 'Select a replay frame to inspect'
                 : 'Import a replay log to inspect first drift',
             message: input.report
-                ? 'Use a chart point or one of the first-drift inspect actions to open the detailed panel.'
+                ? 'Use a chart point or one of the replay status rows to open the detailed panel.'
                 : 'The detailed inspector appears once replay validation data is available.',
         };
     }
@@ -257,6 +302,7 @@ export function buildReplayInspectorViewModel(
     );
     const selectionSourceLabel = describeReplayInspectionOrigin(
         input.selection.origin,
+        rows,
     );
 
     if (resolved) {

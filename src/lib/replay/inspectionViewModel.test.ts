@@ -4,6 +4,7 @@ import analysisV3Log from '../../../test-data/analysis-v3.log?raw';
 import { parseLog } from '../readaapslog';
 import type {
     EmulationResult,
+    ReplayCounterfactualStop,
     ReplayInspectionModel,
     ReplayValidationReport,
 } from '../types';
@@ -262,6 +263,63 @@ function buildInspectorFixture() {
     };
 }
 
+function buildAlignedCounterfactualFixture() {
+    const fixture = buildInspectorFixture();
+
+    fixture.report.summary.emulationStatus = 'aligned_with_original';
+    fixture.report.summary.emulatedDivergenceFrameCount = 0;
+    fixture.report.summary.firstEmulatedDivergenceTime = undefined;
+    fixture.report.inspection.firstEmulatedDivergence = {
+        ...fixture.report.inspection.firstEmulatedDivergence,
+        status: 'aligned',
+        time: undefined,
+        timeIso: undefined,
+        frameIndex: undefined,
+        reasons: [],
+        deltas: [],
+    } as ReplayInspectionModel['firstEmulatedDivergence'];
+
+    return fixture;
+}
+
+function buildStoppedCounterfactualFixture() {
+    const fixture = buildInspectorFixture();
+    const stop: ReplayCounterfactualStop = {
+        status: 'stopped',
+        time: fixture.secondTime,
+        timeIso: new Date(fixture.secondTime).toISOString(),
+        reason: 'logged_profile_override_conflict',
+        message: 'Counterfactual replay stopped because logged profile changed beneath overridden fields: sens, target_bg.',
+        conflictingFields: ['sens', 'target_bg'],
+    };
+
+    fixture.report.frames[1] = {
+        ...fixture.report.frames[1],
+        emulated: undefined,
+        emulatedVsOriginal: undefined,
+        counterfactualStop: stop,
+    } as (typeof fixture.report.frames)[number];
+    fixture.report.summary.emulationStatus = 'stopped_by_override_conflict';
+    fixture.report.summary.emulatedDivergenceFrameCount = 0;
+    fixture.report.summary.firstEmulatedDivergenceTime = undefined;
+    fixture.report.summary.counterfactualStop = stop;
+    fixture.report.inspection.firstEmulatedDivergence = {
+        ...fixture.report.inspection.firstEmulatedDivergence,
+        status: 'stopped',
+        time: fixture.secondTime,
+        timeIso: new Date(fixture.secondTime).toISOString(),
+        frameIndex: 1,
+        reasons: [stop.message],
+        deltas: [],
+        counterfactualStop: stop,
+    } as ReplayInspectionModel['firstEmulatedDivergence'];
+
+    return {
+        ...fixture,
+        stop,
+    };
+}
+
 describe('inspection view model helpers', () => {
     it('builds labeled first-drift summary rows', () => {
         const fixture = buildInspectorFixture();
@@ -273,14 +331,48 @@ describe('inspection view model helpers', () => {
                 label: 'Original replay vs logged baseline',
                 status: 'drift_detected',
                 canInspect: true,
+                inspectLabel: 'Inspect drift frame',
             }),
             expect.objectContaining({
                 key: 'firstEmulatedDivergence',
                 label: 'Emulated branch vs original branch',
                 status: 'diverged',
                 canInspect: true,
+                inspectLabel: 'Inspect divergence frame',
             }),
         ]);
+    });
+
+    it('keeps aligned, diverged, and stopped counterfactual summaries distinct', () => {
+        const divergedRows = buildReplayInspectionSummaryRows(
+            buildInspectorFixture().report.inspection,
+        );
+        const alignedRows = buildReplayInspectionSummaryRows(
+            buildAlignedCounterfactualFixture().report.inspection,
+        );
+        const stoppedFixture = buildStoppedCounterfactualFixture();
+        const stoppedRows = buildReplayInspectionSummaryRows(
+            stoppedFixture.report.inspection,
+        );
+
+        expect(divergedRows[1]).toMatchObject({
+            status: 'diverged',
+            summary: 'First counterfactual divergence frame is available for detailed inspection.',
+            canInspect: true,
+            inspectLabel: 'Inspect divergence frame',
+        });
+        expect(alignedRows[1]).toMatchObject({
+            status: 'aligned',
+            summary: 'Counterfactual replay remained aligned with the original branch for every inspectable frame.',
+            canInspect: false,
+            inspectLabel: undefined,
+        });
+        expect(stoppedRows[1]).toMatchObject({
+            status: 'stopped',
+            summary: stoppedFixture.stop.message,
+            canInspect: true,
+            inspectLabel: 'Inspect stop frame',
+        });
     });
 
     it('toggles only when the same timestamp is selected from the same origin', () => {
@@ -370,7 +462,43 @@ describe('inspection view model helpers', () => {
         });
         expect(lastViewModel).toMatchObject({
             kind: 'selected',
+            selectionSourceLabel: 'counterfactual divergence row',
             selectedFrame: { frameIndex: 1, time: fixture.secondTime },
+        });
+    });
+
+    it('keeps a stopped status-card selection explicit when the emulated branch disappears at the stop frame', () => {
+        const fixture = buildStoppedCounterfactualFixture();
+        const viewModel = buildReplayInspectorViewModel({
+            parsedLog: { frames: fixture.frames } as any,
+            results: fixture.results,
+            report: fixture.report,
+            selection: {
+                activeTimestamp: fixture.secondTime,
+                origin: {
+                    source: 'status-card',
+                    key: 'firstEmulatedDivergence',
+                },
+            },
+        });
+
+        expect(viewModel).toMatchObject({
+            kind: 'selected',
+            selectionSourceLabel: 'counterfactual stop row',
+            selectedFrame: {
+                frameIndex: 1,
+                comparisons: {
+                    emulatedVsOriginal: {
+                        status: 'stopped',
+                        counterfactualStop: {
+                            conflictingFields: ['sens', 'target_bg'],
+                        },
+                    },
+                },
+                branches: {
+                    emulated: undefined,
+                },
+            },
         });
     });
 

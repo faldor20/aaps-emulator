@@ -1,12 +1,12 @@
 <script lang="ts">
-    import { autoisf_chart } from '$lib/autoisf_chart';
-    import { main_chart, syncPredictionSelectionOverlay } from '$lib/charting';
-    import Chart from '$lib/charts/Chart.svelte';
-    import DataEditor from '$lib/dataEditor.svelte';
-    import ReplayStatusCard from '$lib/replayStatusCard.svelte';
-    import { formatReplayInspectionStatus } from '$lib/replay/inspectionViewModel';
-    import { init } from 'echarts/core';
-    import type { EChartsType } from 'echarts';
+    import { autoisf_chart } from "$lib/autoisf_chart";
+    import { main_chart, syncPredictionSelectionOverlay } from "$lib/charting";
+    import Chart from "$lib/charts/Chart.svelte";
+    import DataEditor from "$lib/dataEditor.svelte";
+    import ReplayStatusCard from "$lib/replayStatusCard.svelte";
+    import { formatReplayInspectionStatus } from "$lib/replay/inspectionViewModel";
+    import { init } from "echarts/core";
+    import type { EChartsType } from "echarts";
 
     import {
         activePredictionComparison,
@@ -19,9 +19,9 @@
         profileOverrideConfig,
         replayInspector,
         results,
-    } from './mainState';
+    } from "./mainState";
 
-    import * as nano from 'nanostores';
+    import * as nano from "nanostores";
 
     let chartOptions: any = $state({});
     let autoISFChartOptions: any = $state({});
@@ -29,18 +29,18 @@
     let myChart: EChartsType | undefined = $state(undefined);
 
     const currentInspectionFrame = $derived.by(() => {
-        if ($replayInspector.kind === 'selected') {
+        if ($replayInspector.kind === "selected") {
             return $replayInspector.selectedFrame;
         }
 
-        if ($replayInspector.kind === 'unavailable') {
+        if ($replayInspector.kind === "unavailable") {
             return $replayInspector.preservedFrame;
         }
 
         return undefined;
     });
     const inspectorEmptyMessage = $derived.by(() =>
-        $replayInspector.kind === 'empty' ? $replayInspector.message : '',
+        $replayInspector.kind === "empty" ? $replayInspector.message : "",
     );
 
     const comparisonEntries = $derived.by(() => {
@@ -50,14 +50,17 @@
 
         return [
             {
-                key: 'originalVsLogged',
-                label: currentInspectionFrame.comparisons.originalVsLogged.label,
+                key: "originalVsLogged",
+                label: currentInspectionFrame.comparisons.originalVsLogged
+                    .label,
                 comparison: currentInspectionFrame.comparisons.originalVsLogged,
             },
             {
-                key: 'emulatedVsOriginal',
-                label: currentInspectionFrame.comparisons.emulatedVsOriginal.label,
-                comparison: currentInspectionFrame.comparisons.emulatedVsOriginal,
+                key: "emulatedVsOriginal",
+                label: currentInspectionFrame.comparisons.emulatedVsOriginal
+                    .label,
+                comparison:
+                    currentInspectionFrame.comparisons.emulatedVsOriginal,
             },
         ];
     });
@@ -69,21 +72,21 @@
 
         return [
             {
-                key: 'logged',
-                label: 'Logged baseline',
-                accent: 'text-slate-700',
+                key: "logged",
+                label: "Logged baseline",
+                accent: "text-slate-700",
                 branch: currentInspectionFrame.branches.logged,
             },
             {
-                key: 'original',
-                label: 'Original branch',
-                accent: 'text-blue-700',
+                key: "original",
+                label: "Original branch",
+                accent: "text-blue-700",
                 branch: currentInspectionFrame.branches.original,
             },
             {
-                key: 'emulated',
-                label: 'Emulated branch',
-                accent: 'text-teal-700',
+                key: "emulated",
+                label: "Emulated branch",
+                accent: "text-teal-700",
                 branch: currentInspectionFrame.branches.emulated,
             },
         ].filter((entry) => entry.branch !== undefined);
@@ -123,33 +126,35 @@
     }
 
     function formatMaybeNumber(value: number | undefined, digits: number) {
-        return typeof value === 'number' && Number.isFinite(value)
+        return typeof value === "number" && Number.isFinite(value)
             ? value.toFixed(digits)
-            : '--';
+            : "--";
     }
 
     function formatSignedMaybeNumber(
         value: number | undefined,
         digits: number,
     ) {
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
-            return '--';
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+            return "--";
         }
 
-        return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
+        return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
     }
 
     function formatTimeLabel(timeIso: string | undefined) {
-        return timeIso ? new Date(timeIso).toLocaleString() : 'Unavailable';
+        return timeIso ? new Date(timeIso).toLocaleString() : "Unavailable";
     }
 
-    function formatTempSummary(branch: (typeof branchEntries)[number]['branch']) {
+    function formatTempSummary(
+        branch: (typeof branchEntries)[number]["branch"],
+    ) {
         const activeTemp = branch?.context?.activeTemp;
         if (!activeTemp) {
-            return 'No active temp snapshot';
+            return "No active temp snapshot";
         }
 
-        return `${formatMaybeNumber(activeTemp.rate, 2)} U/h for ${activeTemp.duration ?? '--'} min (${activeTemp.minutesrunning ?? '--'} min running)`;
+        return `${formatMaybeNumber(activeTemp.rate, 2)} U/h for ${activeTemp.duration ?? "--"} min (${activeTemp.minutesrunning ?? "--"} min running)`;
     }
 
     function formatTreatmentSummary(
@@ -164,36 +169,115 @@
             | undefined,
     ) {
         if (!treatment?.timestamp) {
-            return '—';
+            return "—";
         }
 
         const quantity =
-            typeof treatment.amount === 'number'
+            typeof treatment.amount === "number"
                 ? `${treatment.amount.toFixed(2)} U`
-                : typeof treatment.rate === 'number'
+                : typeof treatment.rate === "number"
                   ? `${treatment.rate.toFixed(2)} U/h`
-                  : 'no quantity';
+                  : "no quantity";
         const duration =
-            typeof treatment.duration === 'number'
+            typeof treatment.duration === "number"
                 ? ` for ${treatment.duration} min`
-                : '';
+                : "";
 
-        return `${treatment.type ?? 'event'} · ${new Date(treatment.timestamp).toLocaleTimeString()} · ${quantity}${duration}`;
+        return `${treatment.type ?? "event"} · ${new Date(treatment.timestamp).toLocaleTimeString()} · ${quantity}${duration}`;
     }
 
     function comparisonTone(status: string) {
         switch (status) {
-            case 'drift_detected':
-            case 'diverged':
-                return 'border-amber-200 bg-amber-50/70';
-            case 'runtime_unsupported':
-            case 'not_run':
-            case 'no_logged_reference':
-                return 'border-slate-200 bg-slate-50';
+            case "drift_detected":
+            case "diverged":
+            case "stopped":
+                return "border-amber-200 bg-amber-50/70";
+            case "runtime_unsupported":
+            case "not_run":
+            case "no_logged_reference":
+                return "border-slate-200 bg-slate-50";
             default:
-                return 'border-emerald-200 bg-emerald-50/70';
+                return "border-emerald-200 bg-emerald-50/70";
         }
     }
+
+    function statusBannerTone(status: string | undefined) {
+        switch (status) {
+            case "within_tolerance":
+            case "aligned":
+                return "border-emerald-200 bg-emerald-50/70 text-emerald-900";
+            case "drift_detected":
+            case "diverged":
+            case "stopped":
+                return "border-amber-200 bg-amber-50/70 text-amber-900";
+            default:
+                return "border-slate-200 bg-slate-50 text-slate-700";
+        }
+    }
+
+    function formatComparisonBanner(
+        label: string,
+        status: string | undefined,
+        reason: string | undefined,
+    ) {
+        switch (status) {
+            case "within_tolerance":
+                return `${label} stayed within tolerance at this frame.`;
+            case "aligned":
+                return `${label} remained aligned at this frame.`;
+            case "drift_detected":
+                return reason
+                    ? `${label} drifted at this frame. ${reason}`
+                    : `${label} drifted at this frame.`;
+            case "diverged":
+                return reason
+                    ? `${label} diverged at this frame. ${reason}`
+                    : `${label} diverged at this frame.`;
+            case "stopped":
+                return reason
+                    ? `${label} stopped at this frame. ${reason}`
+                    : `${label} stopped at this frame because a logged override conflict was hit.`;
+            case "not_run":
+                return `${label} did not run for this replay.`;
+            case "runtime_unsupported":
+                return `${label} is unavailable because exact runtime replay did not execute.`;
+            case "no_logged_reference":
+                return `${label} has no logged determine-basal reference at this frame.`;
+            default:
+                return `${label} status is unavailable at this frame.`;
+        }
+    }
+
+    function formatUnavailableEmulatedBranchMessage() {
+        if (!currentInspectionFrame) {
+            return undefined;
+        }
+
+        const comparison =
+            currentInspectionFrame.comparisons.emulatedVsOriginal;
+        if (currentInspectionFrame.branches.emulated) {
+            return undefined;
+        }
+
+        switch (comparison.status) {
+            case "stopped":
+                return `${comparison.counterfactualStop?.message ?? "Counterfactual replay stopped at this frame."} No emulated branch snapshot exists beyond the stop boundary.`;
+            case "not_run":
+                return "Counterfactual emulation did not run for this replay, so there is no emulated branch snapshot for this frame.";
+            default:
+                return "No emulated branch snapshot is available for this frame.";
+        }
+    }
+
+    const originalComparison = $derived.by(
+        () => currentInspectionFrame?.comparisons.originalVsLogged,
+    );
+    const counterfactualComparison = $derived.by(
+        () => currentInspectionFrame?.comparisons.emulatedVsOriginal,
+    );
+    const unavailableEmulatedBranchMessage = $derived.by(() =>
+        formatUnavailableEmulatedBranchMessage(),
+    );
 
     function clearInspectorPanel() {
         clearReplayInspectionSelection();
@@ -233,11 +317,11 @@
 
     function downloadLog() {
         if (!$originalLogContent) return;
-        const blob = new Blob([$originalLogContent], { type: 'text/plain' });
+        const blob = new Blob([$originalLogContent], { type: "text/plain" });
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
+        const a = document.createElement("a");
         a.href = url;
-        a.download = 'concatenated_analysis.log';
+        a.download = "concatenated_analysis.log";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -254,7 +338,7 @@
                 class="shrink-0 text-xs font-medium text-slate-600"
                 for="bg-range-slider"
             >
-                BG range: {bgRangeAuto ? 'auto' : bgRangeSlider + ' mmol/L'}
+                BG range: {bgRangeAuto ? "auto" : bgRangeSlider + " mmol/L"}
             </label>
             <input
                 id="bg-range-slider"
@@ -325,20 +409,22 @@
         </div>
 
         <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div class="flex flex-col gap-3 border-b pb-3 sm:flex-row sm:items-start sm:justify-between">
+            <div
+                class="flex flex-col gap-3 border-b pb-3 sm:flex-row sm:items-start sm:justify-between"
+            >
                 <div>
                     <h3 class="text-lg font-bold text-slate-900">
                         Replay frame inspector
                     </h3>
                     {#if currentInspectionFrame}
                         <div class="mt-1 text-sm text-slate-600">
-                            {formatTimeLabel(currentInspectionFrame.timeIso)} ·
-                            frame #{currentInspectionFrame.frameIndex + 1} ·
+                            {formatTimeLabel(currentInspectionFrame.timeIso)} · frame
+                            #{currentInspectionFrame.frameIndex + 1} ·
                             {currentInspectionFrame.executionMode ??
-                                'validation'} ·
-                            {$replayInspector.kind === 'selected'
+                                "validation"} ·
+                            {$replayInspector.kind === "selected"
                                 ? $replayInspector.selectionSourceLabel
-                                : 'last resolved frame'}
+                                : "last resolved frame"}
                         </div>
                     {:else}
                         <div class="mt-1 text-sm text-slate-600">
@@ -346,7 +432,7 @@
                         </div>
                     {/if}
                 </div>
-                {#if $replayInspector.kind !== 'empty'}
+                {#if $replayInspector.kind !== "empty"}
                     <button
                         class="self-start rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition hover:border-slate-400 hover:bg-slate-100"
                         onclick={clearInspectorPanel}
@@ -356,13 +442,68 @@
                 {/if}
             </div>
 
-            {#if $replayInspector.kind === 'unavailable'}
-                <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {#if $replayInspector.kind === "unavailable"}
+                <div
+                    class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                >
                     {$replayInspector.message}
                 </div>
             {/if}
 
             {#if currentInspectionFrame}
+                <div class="mt-4 grid gap-3 lg:grid-cols-2">
+                    {#if originalComparison}
+                        <div
+                            class="rounded-xl border px-3 py-3 text-sm {statusBannerTone(
+                                originalComparison.status,
+                            )}"
+                        >
+                            <div
+                                class="text-xs font-semibold uppercase tracking-wide opacity-70"
+                            >
+                                Original parity
+                            </div>
+                            <div class="mt-1 font-medium">
+                                {formatReplayInspectionStatus(
+                                    originalComparison.status,
+                                )}
+                            </div>
+                            <div class="mt-2 text-xs">
+                                {formatComparisonBanner(
+                                    "Original replay vs logged baseline",
+                                    originalComparison.status,
+                                    originalComparison.reasons[0],
+                                )}
+                            </div>
+                        </div>
+                    {/if}
+                    {#if counterfactualComparison}
+                        <div
+                            class="rounded-xl border px-3 py-3 text-sm {statusBannerTone(
+                                counterfactualComparison.status,
+                            )}"
+                        >
+                            <div
+                                class="text-xs font-semibold uppercase tracking-wide opacity-70"
+                            >
+                                Counterfactual branch
+                            </div>
+                            <div class="mt-1 font-medium">
+                                {formatReplayInspectionStatus(
+                                    counterfactualComparison.status,
+                                )}
+                            </div>
+                            <div class="mt-2 text-xs">
+                                {formatComparisonBanner(
+                                    "Counterfactual replay",
+                                    counterfactualComparison.status,
+                                    counterfactualComparison.reasons[0],
+                                )}
+                            </div>
+                        </div>
+                    {/if}
+                </div>
+
                 <div class="mt-4 grid gap-3 lg:grid-cols-2">
                     {#each comparisonEntries as entry}
                         <div
@@ -372,16 +513,22 @@
                         >
                             <div class="flex items-start justify-between gap-3">
                                 <div>
-                                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                    <div
+                                        class="text-xs font-semibold uppercase tracking-wide text-slate-500"
+                                    >
                                         {entry.label}
                                     </div>
-                                    <div class="mt-1 font-medium text-slate-900">
+                                    <div
+                                        class="mt-1 font-medium text-slate-900"
+                                    >
                                         {formatReplayInspectionStatus(
                                             entry.comparison.status,
                                         )}
                                     </div>
                                 </div>
-                                <div class="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700">
+                                <div
+                                    class="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700"
+                                >
                                     {entry.comparison.deltas.length} deltas
                                 </div>
                             </div>
@@ -390,25 +537,46 @@
                                     {entry.comparison.reasons[0]}
                                 </div>
                             {/if}
-                            <details class="mt-3 rounded-lg border border-slate-200 bg-white/80 px-3 py-2">
-                                <summary class="cursor-pointer text-xs font-medium text-slate-700">
+                            <details
+                                class="mt-3 rounded-lg border border-slate-200 bg-white/80 px-3 py-2"
+                            >
+                                <summary
+                                    class="cursor-pointer text-xs font-medium text-slate-700"
+                                >
                                     Raw diff details
                                 </summary>
                                 {#if entry.comparison.deltas.length > 0}
                                     <div class="mt-3 overflow-x-auto">
-                                        <table class="min-w-full text-left text-xs text-slate-700">
+                                        <table
+                                            class="min-w-full text-left text-xs text-slate-700"
+                                        >
                                             <thead class="text-slate-500">
                                                 <tr>
-                                                    <th class="pb-2 pr-3 font-medium">Field</th>
-                                                    <th class="pb-2 pr-3 font-medium">Reference</th>
-                                                    <th class="pb-2 pr-3 font-medium">Candidate</th>
-                                                    <th class="pb-2 font-medium">Delta</th>
+                                                    <th
+                                                        class="pb-2 pr-3 font-medium"
+                                                        >Field</th
+                                                    >
+                                                    <th
+                                                        class="pb-2 pr-3 font-medium"
+                                                        >Reference</th
+                                                    >
+                                                    <th
+                                                        class="pb-2 pr-3 font-medium"
+                                                        >Candidate</th
+                                                    >
+                                                    <th class="pb-2 font-medium"
+                                                        >Delta</th
+                                                    >
                                                 </tr>
                                             </thead>
                                             <tbody>
                                                 {#each entry.comparison.deltas as delta}
-                                                    <tr class="border-t border-slate-100">
-                                                        <td class="py-2 pr-3 font-medium text-slate-800">
+                                                    <tr
+                                                        class="border-t border-slate-100"
+                                                    >
+                                                        <td
+                                                            class="py-2 pr-3 font-medium text-slate-800"
+                                                        >
                                                             {delta.field}
                                                         </td>
                                                         <td class="py-2 pr-3">
@@ -423,7 +591,9 @@
                                                                 2,
                                                             )}
                                                         </td>
-                                                        <td class="py-2 font-mono">
+                                                        <td
+                                                            class="py-2 font-mono"
+                                                        >
                                                             {formatSignedMaybeNumber(
                                                                 delta.delta,
                                                                 2,
@@ -436,11 +606,14 @@
                                     </div>
                                 {:else}
                                     <div class="mt-3 text-xs text-slate-600">
-                                        No raw delta fields were recorded for this comparison.
+                                        No raw delta fields were recorded for
+                                        this comparison.
                                     </div>
                                 {/if}
                                 {#if entry.comparison.reasons.length > 1}
-                                    <ul class="mt-3 list-disc space-y-1 pl-5 text-xs text-slate-600">
+                                    <ul
+                                        class="mt-3 list-disc space-y-1 pl-5 text-xs text-slate-600"
+                                    >
                                         {#each entry.comparison.reasons.slice(1) as reason}
                                             <li>{reason}</li>
                                         {/each}
@@ -453,24 +626,40 @@
 
                 <div class="mt-4 grid gap-3 xl:grid-cols-3">
                     {#each branchEntries as entry}
-                        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <div
+                            class="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                        >
                             <div class="flex items-start justify-between gap-3">
                                 <div>
-                                    <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                    <div
+                                        class="text-xs font-semibold uppercase tracking-wide text-slate-500"
+                                    >
                                         {entry.label}
                                     </div>
-                                    <div class="mt-1 font-medium {entry.accent}">
+                                    <div
+                                        class="mt-1 font-medium {entry.accent}"
+                                    >
                                         {formatTempSummary(entry.branch)}
                                     </div>
                                 </div>
-                                <div class="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700">
+                                <div
+                                    class="rounded-full bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700"
+                                >
                                     {currentInspectionFrame.support.label}
                                 </div>
                             </div>
 
-                            <div class="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-700">
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="text-[10px] uppercase tracking-wide text-slate-500">BG</div>
+                            <div
+                                class="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-700"
+                            >
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div
+                                        class="text-[10px] uppercase tracking-wide text-slate-500"
+                                    >
+                                        BG
+                                    </div>
                                     <div class="mt-1 font-mono text-sm">
                                         {formatMaybeNumber(
                                             entry.branch?.values.bg,
@@ -478,8 +667,14 @@
                                         )}
                                     </div>
                                 </div>
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="text-[10px] uppercase tracking-wide text-slate-500">Eventual BG</div>
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div
+                                        class="text-[10px] uppercase tracking-wide text-slate-500"
+                                    >
+                                        Eventual BG
+                                    </div>
                                     <div class="mt-1 font-mono text-sm">
                                         {formatMaybeNumber(
                                             entry.branch?.values.eventualBG,
@@ -487,8 +682,14 @@
                                         )}
                                     </div>
                                 </div>
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="text-[10px] uppercase tracking-wide text-slate-500">IOB</div>
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div
+                                        class="text-[10px] uppercase tracking-wide text-slate-500"
+                                    >
+                                        IOB
+                                    </div>
                                     <div class="mt-1 font-mono text-sm">
                                         {formatMaybeNumber(
                                             entry.branch?.values.iob,
@@ -496,11 +697,18 @@
                                         )}
                                     </div>
                                 </div>
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="text-[10px] uppercase tracking-wide text-slate-500">Effective basal</div>
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div
+                                        class="text-[10px] uppercase tracking-wide text-slate-500"
+                                    >
+                                        Effective basal
+                                    </div>
                                     <div class="mt-1 font-mono text-sm">
                                         {formatMaybeNumber(
-                                            entry.branch?.values.effectiveBasalRate,
+                                            entry.branch?.values
+                                                .effectiveBasalRate,
                                             2,
                                         )}
                                     </div>
@@ -508,9 +716,15 @@
                             </div>
 
                             <div class="mt-3 space-y-2 text-xs text-slate-700">
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="font-medium text-slate-800">Derived profile</div>
-                                    <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div class="font-medium text-slate-800">
+                                        Derived profile
+                                    </div>
+                                    <div
+                                        class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-600"
+                                    >
                                         <div>
                                             Basal: {formatMaybeNumber(
                                                 entry.branch?.context
@@ -558,9 +772,15 @@
                                     </div>
                                 </div>
 
-                                <div class="rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                    <div class="font-medium text-slate-800">Recent treatments</div>
-                                    <div class="mt-2 space-y-1 text-[11px] text-slate-600">
+                                <div
+                                    class="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                >
+                                    <div class="font-medium text-slate-800">
+                                        Recent treatments
+                                    </div>
+                                    <div
+                                        class="mt-2 space-y-1 text-[11px] text-slate-600"
+                                    >
                                         <div>
                                             Latest: {formatTreatmentSummary(
                                                 entry.branch?.context
@@ -583,36 +803,54 @@
                                             )}
                                         </div>
                                         <div>
-                                            Emulated dosing history: {entry.branch?.context
+                                            Emulated dosing history: {entry
+                                                .branch?.context
                                                 ?.recentTreatments
                                                 ?.hasEmulatedDosingHistory
-                                                ? 'yes'
-                                                : 'no'}
+                                                ? "yes"
+                                                : "no"}
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
-                            <details class="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
-                                <summary class="cursor-pointer text-xs font-medium text-slate-700">
+                            <details
+                                class="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                            >
+                                <summary
+                                    class="cursor-pointer text-xs font-medium text-slate-700"
+                                >
                                     Raw determine-basal details
                                 </summary>
-                                <div class="mt-3 space-y-3 text-xs text-slate-700">
+                                <div
+                                    class="mt-3 space-y-3 text-xs text-slate-700"
+                                >
                                     <div>
-                                        <div class="font-medium text-slate-800">Reason</div>
-                                        <div class="mt-1 whitespace-pre-wrap rounded bg-slate-50 px-2 py-2 text-slate-600">
+                                        <div class="font-medium text-slate-800">
+                                            Reason
+                                        </div>
+                                        <div
+                                            class="mt-1 whitespace-pre-wrap rounded bg-slate-50 px-2 py-2 text-slate-600"
+                                        >
                                             {entry.branch?.values.reason ||
-                                                'No reason text recorded.'}
+                                                "No reason text recorded."}
                                         </div>
                                     </div>
                                     <div>
-                                        <div class="font-medium text-slate-800">AutoISF message</div>
-                                        <div class="mt-1 whitespace-pre-wrap rounded bg-slate-50 px-2 py-2 text-slate-600">
-                                            {entry.branch?.values.autoISFMessage ||
-                                                'No autoISF message recorded.'}
+                                        <div class="font-medium text-slate-800">
+                                            AutoISF message
+                                        </div>
+                                        <div
+                                            class="mt-1 whitespace-pre-wrap rounded bg-slate-50 px-2 py-2 text-slate-600"
+                                        >
+                                            {entry.branch?.values
+                                                .autoISFMessage ||
+                                                "No autoISF message recorded."}
                                         </div>
                                     </div>
-                                    <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-600">
+                                    <div
+                                        class="grid grid-cols-2 gap-2 text-[11px] text-slate-600"
+                                    >
                                         <div>
                                             Current basal: {formatMaybeNumber(
                                                 entry.branch?.values
@@ -657,9 +895,26 @@
                             </details>
                         </div>
                     {/each}
+
+                    {#if unavailableEmulatedBranchMessage}
+                        <div
+                            class="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-sm text-amber-900"
+                        >
+                            <div
+                                class="text-xs font-semibold uppercase tracking-wide text-amber-700"
+                            >
+                                Emulated branch unavailable
+                            </div>
+                            <div class="mt-2">
+                                {unavailableEmulatedBranchMessage}
+                            </div>
+                        </div>
+                    {/if}
                 </div>
             {:else}
-                <div class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-sm text-slate-600">
+                <div
+                    class="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-sm text-slate-600"
+                >
                     {inspectorEmptyMessage}
                 </div>
             {/if}
