@@ -60,6 +60,9 @@ describe('replay validation reporting', () => {
             'missing_seed_profile_basal_schedule',
             'insufficient_v3_coverage',
         ]));
+        expect(report.inspection.support.level).toBe('limited');
+        expect(report.inspection.firstOriginalDrift.status).toBe('runtime_unsupported');
+        expect(report.inspection.firstEmulatedDivergence.status).toBe('runtime_unsupported');
         expect(summarizeValidationWarnings(report)).toContain('Runtime replay did not execute for this log.');
     });
 
@@ -74,6 +77,9 @@ describe('replay validation reporting', () => {
         expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);
         expect(report.summary.parityStatus).toBe('drift_detected');
         expect(report.summary.firstOriginalDriftTime).toBe(firstDriftFrame?.time);
+        expect(report.inspection.support.level).toBe('guarded');
+        expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
+        expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
         expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_support_note_checkpoint_meals',
             'runtime_support_note_checkpoint_temp_rounding',
@@ -91,6 +97,9 @@ describe('replay validation reporting', () => {
         expect(report.frames).toHaveLength(parsed.frames.length);
         expect(report.summary.emulationStatus).toBe('diverged_from_original');
         expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
+        expect(report.inspection.firstEmulatedDivergence.status).toBe('diverged');
+        expect(report.inspection.firstEmulatedDivergence.time).toBe(report.summary.firstEmulatedDivergenceTime);
+        expect(report.inspection.firstEmulatedDivergence.label).toBe('Emulated branch vs original branch');
         expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toContain('emulated_divergence_detected');
     });
 

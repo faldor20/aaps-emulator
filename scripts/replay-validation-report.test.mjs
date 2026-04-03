@@ -27,6 +27,13 @@ describe('replay-validation-report script', () => {
         expect(report.summary.firstOriginalDriftTimeIso).toBe(
             new Date(report.summary.firstOriginalDriftTime).toISOString(),
         );
+        expect(report.inspection.support.level).toBe('guarded');
+        expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
+        expect(report.inspection.firstOriginalDrift.timeIso).toBe(report.summary.firstOriginalDriftTimeIso);
+        expect(report.inspection.firstOriginalDrift.explanation.comparisons.originalVsLogged.deltas).toEqual(expect.arrayContaining([
+            expect.objectContaining({ field: 'currentBasal' }),
+            expect.objectContaining({ field: 'duration' }),
+        ]));
         expect(report.summary.unsupportedReasonCodes).toEqual([]);
         expect(Object.keys(report.summary.warningSectionCounts)).toEqual(SECTION_KEYS);
         expect(report.summary.warningSectionCounts.runtimeNotes).toBeGreaterThan(0);
@@ -41,6 +48,10 @@ describe('replay-validation-report script', () => {
 
         expect(stdout).toContain('Replay Validation Report');
         expect(stdout).toContain(`Fixture: ${LOG_PATH}`);
+        expect(stdout).toContain('Frame localization: guarded confidence');
+        expect(stdout).toContain('First-drift inspection:');
+        expect(stdout).toContain('Original replay vs logged baseline: drift detected');
+        expect(stdout).toContain('Emulated branch vs original branch: not run');
         expect(stdout).toContain('Runtime notes:');
         expect(stdout).toContain('Original parity:');
         expect(stdout).toContain('first original drift:');

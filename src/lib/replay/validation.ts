@@ -1,4 +1,5 @@
 import { BRANCH_VALIDATION_TOLERANCES, compareLoggedAndReplayed } from './branchComparison';
+import { buildReplayInspectionModel } from './inspection';
 import { buildPumpEnactDiagnostics } from './pumpEnactDiagnostics';
 import type {
     BranchValidation,
@@ -8,7 +9,6 @@ import type {
     LoggedDetermineBasalOutcome,
     ParsedAnalysisLog,
     ReplayEventClass,
-    ReplayFidelity,
     ReplayFrame,
     ReplayValidationFrame,
     ReplayValidationReport,
@@ -165,7 +165,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         emulatedVsOriginal: compareBranches(results[index]?.og, results[index]?.emulated),
     } satisfies ReplayValidationFrame));
 
-    return {
+    const baseReport: Omit<ReplayValidationReport, 'inspection'> = {
         fidelity: results[0]?.fidelity ?? { level: 'exact', reasons: [] },
         runtime: { mode: 'validation_only_unsupported', unsupportedReasons: [] },
         tolerances: BRANCH_VALIDATION_TOLERANCES,
@@ -181,6 +181,11 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
             pumpEnactment: [],
         },
         summary: summarizeReplayValidation(replayFrames),
+    };
+
+    return {
+        ...baseReport,
+        inspection: buildReplayInspectionModel(frames, results, baseReport as ReplayValidationReport),
     };
 }
 
@@ -527,7 +532,7 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
         parityStatus: parsedLog.replayRuntime.mode === 'validation_only_unsupported' ? 'runtime_unsupported' : summary.parityStatus,
     };
 
-    const baseReport: ReplayValidationReport = {
+    const baseReport: Omit<ReplayValidationReport, 'inspection'> = {
         ...report,
         fidelity: parsedLog.fidelitySummary,
         runtime: parsedLog.replayRuntime,
@@ -536,9 +541,9 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
         summary: summaryWithRuntimeStatus,
     };
 
-    const sections = buildValidationSections(parsedLog, baseReport);
+    const sections = buildValidationSections(parsedLog, baseReport as ReplayValidationReport);
 
-    const hydratedReport: ReplayValidationReport = {
+    const hydratedReport: Omit<ReplayValidationReport, 'inspection'> = {
         ...baseReport,
         sections,
         summary: {
@@ -555,7 +560,10 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
         },
     };
 
-    return hydratedReport;
+    return {
+        ...hydratedReport,
+        inspection: buildReplayInspectionModel(parsedLog.frames, results, hydratedReport as ReplayValidationReport),
+    };
 }
 
 export function formatValidationTime(time: number | undefined): string | undefined {

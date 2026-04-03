@@ -108,6 +108,71 @@ function buildWarningSectionCounts(sections) {
     );
 }
 
+function formatMaybeNumber(value) {
+    return typeof value === 'number' ? String(round(value)) : 'n/a';
+}
+
+function formatRecentTreatment(treatment) {
+    if (!treatment) {
+        return 'none';
+    }
+
+    if (treatment.type === 'temp_basal') {
+        return `temp_basal @ ${new Date(treatment.timestamp).toISOString()} (${formatMaybeNumber(treatment.rate)}U/h for ${formatMaybeNumber(treatment.duration)}m)`;
+    }
+
+    return `bolus @ ${new Date(treatment.timestamp).toISOString()} (${formatMaybeNumber(treatment.amount)}U)`;
+}
+
+function formatActiveTemp(branch) {
+    const activeTemp = branch?.context?.activeTemp;
+    if (!activeTemp) {
+        return 'n/a';
+    }
+
+    return `${formatMaybeNumber(activeTemp.rate)}U/h for ${formatMaybeNumber(activeTemp.duration)}m`;
+}
+
+function formatBranchSnapshot(label, branch) {
+    if (!branch) {
+        return `- ${label}: n/a`;
+    }
+
+    return `- ${label}: currentBasal ${formatMaybeNumber(branch.values.currentBasal)}, IOB ${formatMaybeNumber(branch.values.iob)}, active temp ${formatActiveTemp(branch)}, latest treatment ${formatRecentTreatment(branch.context?.recentTreatments?.latestTreatment)}`;
+}
+
+function formatInspectionStatus(status) {
+    return String(status).replaceAll('_', ' ');
+}
+
+function formatDeltaSummary(deltas) {
+    if (!deltas || deltas.length === 0) {
+        return 'none';
+    }
+
+    return deltas.map((delta) => `${delta.field} ${formatMaybeNumber(delta.delta)}`).join(', ');
+}
+
+function appendInspectionSummary(lines, summary) {
+    lines.push(`${summary.label}: ${formatInspectionStatus(summary.status)}`);
+
+    if (summary.timeIso) {
+        lines.push(`- time: ${summary.timeIso}`);
+    }
+
+    if (summary.reasons.length > 0) {
+        lines.push(`- reasons: ${summary.reasons.join('; ')}`);
+    }
+
+    lines.push(`- deltas: ${formatDeltaSummary(summary.deltas)}`);
+
+    if (summary.explanation) {
+        lines.push(formatBranchSnapshot('logged', summary.explanation.branches.logged));
+        lines.push(formatBranchSnapshot('original', summary.explanation.branches.original));
+        lines.push(formatBranchSnapshot('emulated', summary.explanation.branches.emulated));
+    }
+}
+
 function toJsonReport(report, fixturePath) {
     return {
         fixturePath,
@@ -116,6 +181,7 @@ function toJsonReport(report, fixturePath) {
         sections: report.sections,
         missingEventClasses: report.missingEventClasses,
         tolerances: report.tolerances,
+        inspection: report.inspection,
         summary: {
             ...report.summary,
             meanAbsBgDelta: round(report.summary.meanAbsBgDelta),
@@ -150,10 +216,15 @@ function printTextReport(report, fixturePath) {
         `Fixture: ${fixturePath}`,
         `Fidelity: ${report.fidelity.level}`,
         `Runtime: ${report.runtime.mode}`,
+        `Frame localization: ${report.inspection.support.label} — ${report.inspection.support.summary}`,
     ];
 
     if (report.fidelity.reasons.length > 0) {
         lines.push(`Reasons: ${report.fidelity.reasons.join('; ')}`);
+    }
+
+    if (report.inspection.support.reasons.length > 0) {
+        lines.push(`Localization notes: ${report.inspection.support.reasons.join('; ')}`);
     }
 
     lines.push(`Missing event classes: ${report.missingEventClasses.length > 0 ? report.missingEventClasses.join(', ') : 'none'}`);
@@ -173,6 +244,10 @@ function printTextReport(report, fixturePath) {
     if (report.summary.firstEmulatedDivergenceTime !== undefined) {
         lines.push(`- first emulated divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
     }
+
+    lines.push('First-drift inspection:');
+    appendInspectionSummary(lines, report.inspection.firstOriginalDrift);
+    appendInspectionSummary(lines, report.inspection.firstEmulatedDivergence);
 
     for (const sectionKey of VALIDATION_SECTION_ORDER) {
         const sectionWarnings = report.sections?.[sectionKey] ?? [];

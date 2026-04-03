@@ -1317,6 +1317,7 @@ export type ReplayValidationReport = {
     frames: ReplayValidationFrame[];
     sections: ReplayValidationSections;
     summary: ReplayValidationSummary;
+    inspection: ReplayInspectionModel;
 };
 
 export type ReplayStateFootprint = {
@@ -1352,6 +1353,97 @@ export type ReplayBranchContext = {
     activeTemp: ReplayBranchTempContext;
     derivedProfile: ReplayBranchDerivedProfile;
     recentTreatments: ReplayRecentTreatmentContext;
+};
+
+export type ReplayInspectionSupportLevel = 'high' | 'guarded' | 'limited';
+
+export type ReplayInspectionSupport = {
+    level: ReplayInspectionSupportLevel;
+    label: string;
+    summary: string;
+    reasons: string[];
+};
+
+export type ReplayInspectionComparisonKind = 'original_vs_logged' | 'emulated_vs_original';
+
+export type ReplayInspectionStatus =
+    | 'runtime_unsupported'
+    | 'no_logged_reference'
+    | 'within_tolerance'
+    | 'drift_detected'
+    | 'not_run'
+    | 'aligned'
+    | 'diverged';
+
+export type ReplayInspectionValueSnapshot = {
+    bg?: number;
+    eventualBG?: number;
+    currentBasal?: number;
+    iob?: number;
+    rate?: number;
+    duration?: number;
+    units?: number;
+    variableSens?: number;
+    effectiveBasalRate?: number;
+    effectiveBasalDuration?: number;
+    reason?: string;
+    autoISFMessage?: string;
+};
+
+export type ReplayInspectionDeltaDetail = {
+    field: keyof BranchValidationDelta;
+    reference?: number;
+    candidate?: number;
+    delta: number;
+};
+
+export type ReplayInspectionComparison = {
+    kind: ReplayInspectionComparisonKind;
+    label: string;
+    status: ReplayInspectionStatus;
+    reasons: string[];
+    deltas: ReplayInspectionDeltaDetail[];
+};
+
+export type ReplayInspectionBranchSnapshot = {
+    values: ReplayInspectionValueSnapshot;
+    context?: ReplayBranchContext;
+};
+
+export type ReplaySelectedFrameInspection = {
+    time: number;
+    timeIso: string;
+    frameIndex: number;
+    executionMode?: ReplayExecutionMode;
+    support: ReplayInspectionSupport;
+    comparisons: {
+        originalVsLogged: ReplayInspectionComparison;
+        emulatedVsOriginal: ReplayInspectionComparison;
+    };
+    branches: {
+        logged?: ReplayInspectionBranchSnapshot;
+        original?: ReplayInspectionBranchSnapshot;
+        emulated?: ReplayInspectionBranchSnapshot;
+    };
+};
+
+export type ReplayInspectionEventSummary = {
+    kind: ReplayInspectionComparisonKind;
+    label: string;
+    status: ReplayInspectionStatus;
+    time?: number;
+    timeIso?: string;
+    frameIndex?: number;
+    support: ReplayInspectionSupport;
+    reasons: string[];
+    deltas: ReplayInspectionDeltaDetail[];
+    explanation?: ReplaySelectedFrameInspection;
+};
+
+export type ReplayInspectionModel = {
+    support: ReplayInspectionSupport;
+    firstOriginalDrift: ReplayInspectionEventSummary;
+    firstEmulatedDivergence: ReplayInspectionEventSummary;
 };
 
 export type ReplaySharedGlucoseSample = {

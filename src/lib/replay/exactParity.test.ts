@@ -51,6 +51,8 @@ describe('exact replay admission gatekeepers', () => {
         ]));
         expect(report.summary.parityStatus).toBe('runtime_unsupported');
         expect(report.summary.firstOriginalDriftTime).toBeUndefined();
+        expect(report.inspection.firstOriginalDrift.status).toBe('runtime_unsupported');
+        expect(report.inspection.support.level).toBe('limited');
         expect(report.sections.runtimeUnsupported.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_replay_unsupported',
             'missing_seed_insulin_history24h',
@@ -88,6 +90,11 @@ describe('exact replay admission gatekeepers', () => {
         expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);
         expect(report.summary.parityStatus).toBe('drift_detected');
         expect(firstDriftFrame?.time).toBe(report.summary.firstOriginalDriftTime);
+        expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
+        expect(report.inspection.firstOriginalDrift.deltas).toEqual(expect.arrayContaining([
+            expect.objectContaining({ field: 'currentBasal' }),
+            expect.objectContaining({ field: 'duration' }),
+        ]));
         expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_support_note_checkpoint_meals',
             'runtime_support_note_checkpoint_temp_rounding',
