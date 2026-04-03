@@ -1,7 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-import { applyPredictionSelectionClick, main_chart_options, resultDataSource, syncPredictionSelectionOverlay } from './charting';
+import {
+    applyPredictionSelectionClick,
+    main_chart_options,
+    resultDataSource,
+    syncPredictionSelectionOverlay,
+} from './charting';
 import type { PredictionSelectionState } from './charting/prediction';
+import {
+    replayInspectionSelection,
+    resetReplaySelectionState,
+    selectReplayInspectionFromStatusCard,
+} from './mainState';
 import type { EmulationResult } from './types';
 
 function makeChartStub(initialOption: { dataset?: unknown[]; series?: unknown[] } = {}) {
@@ -81,6 +91,10 @@ function makeReplayResult(timestamp: string): EmulationResult {
         fidelity: { level: 'approximate', reasons: [] },
     };
 }
+
+beforeEach(() => {
+    resetReplaySelectionState();
+});
 
 describe('resultDataSource', () => {
     it('maps explicit original and emulated replay fields', () => {
@@ -496,7 +510,7 @@ describe('main_chart_options', () => {
 });
 
 describe('prediction selection updates', () => {
-    it('toggles chart overlays on repeated row clicks', () => {
+    it('toggles chart overlays on repeated row clicks and mirrors the inspector selection', () => {
         const row = makeReplayResult('2024-03-09T00:00:00Z');
         const selection: PredictionSelectionState = { activeTimestamp: null };
         const stub = makeChartStub({ dataset: [{ id: 'result-data' }], series: [{ id: 'bg-data' }] });
@@ -509,6 +523,10 @@ describe('prediction selection updates', () => {
         expect(first).toBe(row.og.currentTime.getTime());
         expect(stub.getOption().dataset).toHaveLength(7);
         expect(stub.getOption().series).toHaveLength(7);
+        expect(replayInspectionSelection.get()).toEqual({
+            activeTimestamp: row.og.currentTime.getTime(),
+            origin: { source: 'chart' },
+        });
 
         const second = applyPredictionSelectionClick(stub.chart as never, selection, [row], {
             componentType: 'series',
@@ -518,6 +536,10 @@ describe('prediction selection updates', () => {
         expect(second).toBeNull();
         expect(stub.getOption().dataset).toEqual([{ id: 'result-data' }]);
         expect(stub.getOption().series).toEqual([{ id: 'bg-data' }]);
+        expect(replayInspectionSelection.get()).toEqual({
+            activeTimestamp: null,
+            origin: null,
+        });
     });
 
     it('reselects another timestamp from chart interactions', () => {
@@ -539,11 +561,50 @@ describe('prediction selection updates', () => {
             data: undefined,
         });
         expect(selection.activeTimestamp).toBe(secondRow.og.currentTime.getTime());
+        expect(replayInspectionSelection.get()).toEqual({
+            activeTimestamp: secondRow.og.currentTime.getTime(),
+            origin: { source: 'chart' },
+        });
         expect(stub.getOption().dataset.some((item) => `${(item as { id?: string }).id}`.includes('1709942400000'))).toBe(false);
         expect(stub.getOption().series.some((item) => `${(item as { id?: string }).id}`.includes('1709942700000'))).toBe(true);
     });
 
-    it('clears active selection when refreshed results drop the selected row', () => {
+    it('ignores malformed chart payloads and preserves the existing status-card selection', () => {
+        const row = makeReplayResult('2024-03-09T00:00:00Z');
+        const selection: PredictionSelectionState = { activeTimestamp: null };
+        const stub = makeChartStub({ dataset: [{ id: 'result-data' }], series: [{ id: 'bg-data' }] });
+
+        selectReplayInspectionFromStatusCard(
+            'firstOriginalDrift',
+            row.og.currentTime.getTime(),
+        );
+
+        const nextSelection = applyPredictionSelectionClick(
+            stub.chart as never,
+            selection,
+            [row],
+            {
+                componentType: 'series',
+                value: { foo: 'bar' },
+                data: undefined,
+            },
+        );
+
+        expect(nextSelection).toBeNull();
+        expect(replayInspectionSelection.get()).toEqual({
+            activeTimestamp: row.og.currentTime.getTime(),
+            origin: {
+                source: 'status-card',
+                key: 'firstOriginalDrift',
+            },
+        });
+        expect(stub.getOption()).toEqual({
+            dataset: [{ id: 'result-data' }],
+            series: [{ id: 'bg-data' }],
+        });
+    });
+
+    it('clears overlay state when refreshed results drop the selected row without mutating the inspector selection', () => {
         const firstRow = makeReplayResult('2024-03-09T00:00:00Z');
         const secondRow = makeReplayResult('2024-03-09T00:05:00Z');
         const selection: PredictionSelectionState = { activeTimestamp: null };
@@ -559,6 +620,10 @@ describe('prediction selection updates', () => {
         const nextSelection = syncPredictionSelectionOverlay(stub.chart as never, selection, [firstRow]);
         expect(nextSelection).toBeNull();
         expect(selection.activeTimestamp).toBeNull();
+        expect(replayInspectionSelection.get()).toEqual({
+            activeTimestamp: secondRow.og.currentTime.getTime(),
+            origin: { source: 'chart' },
+        });
         expect(stub.getOption().dataset).toEqual([{ id: 'result-data' }]);
         expect(stub.getOption().series).toEqual([{ id: 'bg-data' }]);
     });

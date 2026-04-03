@@ -8,7 +8,14 @@ import { parseAutoISFFactors } from './aaps/autoisfFactors';
 import { convert_bg } from './aaps/determineBasal';
 import type { ECMouseEvent } from './charts/events.ts';
 import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
-import { activePredictionComparison, bgDisplayMax, overriddenStep, results, steps } from './mainState';
+import {
+    activePredictionComparison,
+    bgDisplayMax,
+    overriddenStep,
+    results,
+    selectReplayInspectionFromChart,
+    steps,
+} from './mainState';
 import * as prediction from './charting/prediction';
 // now with tree-shaking
 use([GraphicComponent, GridComponent, CanvasRenderer, TitleComponent, LineChart, DatasetComponent, TooltipComponent, DataZoomComponent, AxisPointerComponent, LegendComponent, ScatterChart, MarkPointComponent])
@@ -185,8 +192,23 @@ export function applyPredictionSelectionClick(
         return selection.activeTimestamp;
     }
 
+    const previousTimestamp = selection.activeTimestamp;
     prediction.togglePredictionSelection(selection, timestamp);
-    return syncPredictionSelectionOverlay(chart, selection, nextResults);
+    const nextTimestamp = syncPredictionSelectionOverlay(
+        chart,
+        selection,
+        nextResults,
+    );
+
+    // The prediction overlay still owns the chart-specific view, but chart clicks
+    // also drive the dedicated replay inspector so both surfaces stay aligned.
+    if (nextTimestamp === null && previousTimestamp === timestamp) {
+        selectReplayInspectionFromChart(timestamp);
+    } else if (typeof nextTimestamp === 'number') {
+        selectReplayInspectionFromChart(nextTimestamp);
+    }
+
+    return nextTimestamp;
 }
 
 export function main_chart(chartData: ChartData) {
