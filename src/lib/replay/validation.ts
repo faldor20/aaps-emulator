@@ -1,6 +1,7 @@
-import { BRANCH_VALIDATION_TOLERANCES, compareLoggedAndReplayed } from './branchComparison';
+import { compareLoggedAndReplayed } from './branchComparison';
 import { buildReplayInspectionModel } from './inspection';
 import { buildPumpEnactDiagnostics } from './pumpEnactDiagnostics';
+import { BRANCH_VALIDATION_TOLERANCES, buildReplayValidationGrading, hasLargeOriginalDrift } from './validationGrades';
 import type {
     BranchValidation,
     BranchValidationDelta,
@@ -20,16 +21,6 @@ import type {
     ReplayParityStatus,
     ReplayEmulationStatus,
 } from '../types';
-
-const LARGE_DRIFT_THRESHOLDS = {
-    eventualBG: 15,
-    currentBasal: 0.1,
-    iob: 0.15,
-    rate: 0.2,
-    duration: 30,
-    units: 0.15,
-    variableSens: 5,
-} as const;
 
 /** Removes duplicate warning text so validation output stays readable. */
 function dedupeStrings(values: readonly string[]): string[] {
@@ -167,6 +158,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         counterfactualStop: results[index]?.diagnostics?.counterfactualStop,
     } satisfies ReplayValidationFrame));
 
+    const summary = summarizeReplayValidation(replayFrames);
     const baseReport: Omit<ReplayValidationReport, 'inspection'> = {
         fidelity: results[0]?.fidelity ?? { level: 'exact', reasons: [] },
         runtime: { mode: 'validation_only_unsupported', unsupportedReasons: [] },
@@ -182,7 +174,8 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
             emulatedDivergence: [],
             pumpEnactment: [],
         },
-        summary: summarizeReplayValidation(replayFrames),
+        summary,
+        grading: buildReplayValidationGrading('validation_only_unsupported', summary),
     };
 
     return {
@@ -432,17 +425,11 @@ function collectOriginalParityWarnings(report: ReplayValidationReport): ReplayVa
     if (summary.loggedFrameCount === 0) {
         warnings.push({ code: 'no_logged_results', message: 'No logged determine-basal outputs were available for original replay validation.' });
     } else if (summary.firstOriginalDriftTime !== undefined) {
-        const hasLargeDrift = summary.maxAbsEventualBgDelta >= LARGE_DRIFT_THRESHOLDS.eventualBG
-            || summary.maxAbsIobDelta >= LARGE_DRIFT_THRESHOLDS.iob
-            || summary.maxAbsCurrentBasalDelta >= LARGE_DRIFT_THRESHOLDS.currentBasal
-            || summary.maxAbsRateDelta >= LARGE_DRIFT_THRESHOLDS.rate
-            || summary.maxAbsDurationDelta >= LARGE_DRIFT_THRESHOLDS.duration
-            || summary.maxAbsUnitsDelta >= LARGE_DRIFT_THRESHOLDS.units
-            || summary.maxAbsVariableSensDelta >= LARGE_DRIFT_THRESHOLDS.variableSens;
+        const largeOriginalDrift = hasLargeOriginalDrift(summary);
 
         warnings.push({
-            code: hasLargeDrift ? 'large_original_drift' : 'original_drift_detected',
-            message: hasLargeDrift
+            code: largeOriginalDrift ? 'large_original_drift' : 'original_drift_detected',
+            message: largeOriginalDrift
                 ? 'Original replay drifts materially from logged outputs.'
                 : 'Original replay has logged-result drift outside tolerance.',
         });
@@ -556,25 +543,29 @@ export function buildReplayValidationReport(parsedLog: ParsedAnalysisLog, result
         missingEventClasses,
         sections: report.sections,
         summary: summaryWithRuntimeStatus,
+        grading: buildReplayValidationGrading(parsedLog.replayRuntime.mode, summaryWithRuntimeStatus),
     };
 
     const sections = buildValidationSections(parsedLog, baseReport as ReplayValidationReport);
 
+    const hydratedSummary: ReplayValidationSummary = {
+        ...summaryWithRuntimeStatus,
+        warnings: dedupeWarnings([
+            ...sections.runtimeUnsupported,
+            ...sections.runtimeNotes,
+            ...sections.importFidelity,
+            ...sections.checkpointContinuity,
+            ...sections.originalParity,
+            ...sections.emulatedDivergence,
+            ...sections.pumpEnactment,
+        ]),
+    };
+
     const hydratedReport: Omit<ReplayValidationReport, 'inspection'> = {
         ...baseReport,
         sections,
-        summary: {
-            ...summaryWithRuntimeStatus,
-            warnings: dedupeWarnings([
-                ...sections.runtimeUnsupported,
-                ...sections.runtimeNotes,
-                ...sections.importFidelity,
-                ...sections.checkpointContinuity,
-                ...sections.originalParity,
-                ...sections.emulatedDivergence,
-                ...sections.pumpEnactment,
-            ]),
-        },
+        summary: hydratedSummary,
+        grading: buildReplayValidationGrading(baseReport.runtime.mode, hydratedSummary),
     };
 
     return {

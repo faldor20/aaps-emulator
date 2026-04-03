@@ -1,15 +1,7 @@
-import type { BranchValidation, BranchValidationDelta, BranchValidationTolerances, DetermineBasalResult, LoggedDetermineBasalOutcome } from '../types';
+import type { BranchValidation, BranchValidationDelta, DetermineBasalResult, LoggedDetermineBasalOutcome } from '../types';
+import { BRANCH_VALIDATION_TOLERANCES } from './validationGrades';
 
-export const BRANCH_VALIDATION_TOLERANCES: BranchValidationTolerances = {
-    bg: 1,
-    eventualBG: 1,
-    currentBasal: 0.01,
-    iob: 0.05,
-    rate: 0.05,
-    duration: 0,
-    units: 0.05,
-    variableSens: 0.5,
-};
+export { BRANCH_VALIDATION_TOLERANCES } from './validationGrades';
 
 function compareField(
     name: keyof BranchValidationDelta,

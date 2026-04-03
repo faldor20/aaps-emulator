@@ -1327,6 +1327,33 @@ export type ReplayValidationSummary = {
     warnings: ReplayValidationWarning[];
 };
 
+export type ReplayRuntimeGradeBand = 'supported' | 'runtime_unsupported';
+
+export type ReplayParityGradeBand = 'exact' | 'drifted' | 'out_of_band' | 'runtime_unsupported' | 'no_logged_results';
+
+export type ReplayEmulationGradeBand = 'not_run' | 'aligned' | 'diverged' | 'stopped';
+
+export type ReplayOverallGradeBand = 'exact' | 'drifted' | 'out_of_band' | 'runtime_unsupported' | 'no_logged_results';
+
+export type ReplayValidationGrading = {
+    source: 'shared_validation_thresholds';
+    runtime: {
+        status: ReplayRuntimeContractResult['mode'];
+        band: ReplayRuntimeGradeBand;
+    };
+    parity: {
+        status: ReplayParityStatus;
+        band: ReplayParityGradeBand;
+    };
+    emulation: {
+        status: ReplayEmulationStatus;
+        band: ReplayEmulationGradeBand;
+    };
+    overall: {
+        band: ReplayOverallGradeBand;
+    };
+};
+
 export type ReplayValidationReport = {
     fidelity: ReplayFidelity;
     runtime: ReplayRuntimeContractResult;
@@ -1335,6 +1362,7 @@ export type ReplayValidationReport = {
     frames: ReplayValidationFrame[];
     sections: ReplayValidationSections;
     summary: ReplayValidationSummary;
+    grading: ReplayValidationGrading;
     inspection: ReplayInspectionModel;
 };
 

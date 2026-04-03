@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "id": "analysis-v3-real",
+      "description": "Current supported real schema-v3 export kept honest as a drifted baseline.",
+      "fixturePath": "analysis-v3.log",
+      "provenance": {
+        "kind": "real",
+        "label": "Current real supported v3 fixture"
+      },
+      "expected": {
+        "runtimeMode": "exact_replay_supported",
+        "parityStatus": "drift_detected",
+        "emulationStatus": "not_run",
+        "gradeBand": "out_of_band"
+      }
+    }
+  ]
+}

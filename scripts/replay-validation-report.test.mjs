@@ -3,11 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const SCRIPT_PATH = resolve(fileURLToPath(import.meta.url), '../replay-validation-report.mjs');
-const LOG_PATH = resolve(process.cwd(), 'test-data/analysis-v3.log');
-const TEMP_BASAL_FIXTURE_PATH = resolve(process.cwd(), 'src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl');
+const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const LOG_PATH = resolve(PROJECT_ROOT, 'test-data/analysis-v3.log');
+const TEMP_BASAL_FIXTURE_PATH = resolve(PROJECT_ROOT, 'src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl');
 const SECTION_KEYS = [
     'runtimeUnsupported',
     'runtimeNotes',
@@ -31,7 +32,7 @@ const REPORT_RUNTIME = 'node';
  */
 function runReportScriptResult(args, fixturePath = LOG_PATH) {
     return spawnSync(REPORT_RUNTIME, [SCRIPT_PATH, fixturePath, ...args], {
-        cwd: process.cwd(),
+        cwd: PROJECT_ROOT,
         encoding: 'utf8',
     });
 }
@@ -166,7 +167,13 @@ describe('replay-validation-report script', () => {
         const report = parseJsonFromCli(stdout);
 
         expect(report.fixturePath).toBe(LOG_PATH);
+        expect(report.fixture.kind).toBe('file');
         expect(report.runtime.mode).toBe('exact_replay_supported');
+        expect(report.grading.source).toBe('shared_validation_thresholds');
+        expect(report.grading.runtime.band).toBe('supported');
+        expect(report.grading.parity.band).toBe('out_of_band');
+        expect(report.grading.emulation.band).toBe('not_run');
+        expect(report.grading.overall.band).toBe('out_of_band');
         expect(report.summary.parityStatus).toBe('drift_detected');
         expect(typeof report.summary.firstOriginalDriftTime).toBe('number');
         expect(report.summary.firstOriginalDriftTimeIso).toBe(
@@ -228,6 +235,8 @@ describe('replay-validation-report script', () => {
             const directoryReport = parseJsonFromCli(runReportScript(['--json'], fixturePath));
 
             expect(directoryReport.fixturePath).toBe(fixturePath);
+            expect(directoryReport.fixture.kind).toBe('directory');
+            expect(fileReport.fixture.kind).toBe('file');
             expect(pickComparableReportShape(directoryReport)).toEqual(pickComparableReportShape(fileReport));
         });
     });
@@ -259,6 +268,9 @@ describe('replay-validation-report script', () => {
 
         expect(stdout).toContain('Replay Validation Report');
         expect(stdout).toContain(`Fixture: ${LOG_PATH}`);
+        expect(stdout).toContain('Fixture kind: file');
+        expect(stdout).toContain('Grade: out of band (parity out of band, emulation not run)');
+        expect(stdout).toContain('Grade source: shared_validation_thresholds');
         expect(stdout).toContain('Frame localization: guarded confidence');
         expect(stdout).toContain('First-drift inspection:');
         expect(stdout).toContain('Original replay vs logged baseline: drift detected');

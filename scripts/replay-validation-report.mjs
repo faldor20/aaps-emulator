@@ -145,6 +145,10 @@ function formatInspectionStatus(status) {
     return String(status).replaceAll('_', ' ');
 }
 
+function formatGradeBand(band) {
+    return String(band).replaceAll('_', ' ');
+}
+
 function formatDeltaSummary(deltas) {
     if (!deltas || deltas.length === 0) {
         return 'none';
@@ -173,9 +177,14 @@ function appendInspectionSummary(lines, summary) {
     }
 }
 
-function toJsonReport(report, fixturePath) {
+function toJsonReport(report, fixturePath, fixtureKind) {
     return {
         fixturePath,
+        fixture: {
+            path: fixturePath,
+            kind: fixtureKind,
+        },
+        grading: report.grading,
         fidelity: report.fidelity,
         runtime: report.runtime,
         sections: report.sections,
@@ -210,13 +219,16 @@ function toJsonReport(report, fixturePath) {
     };
 }
 
-function printTextReport(report, fixturePath) {
+function printTextReport(report, fixturePath, fixtureKind) {
     const formatValidationTime = (time) => time === undefined ? undefined : new Date(time).toISOString();
     const lines = [
         'Replay Validation Report',
         `Fixture: ${fixturePath}`,
+        `Fixture kind: ${fixtureKind}`,
         `Fidelity: ${report.fidelity.level}`,
         `Runtime: ${report.runtime.mode}`,
+        `Grade: ${formatGradeBand(report.grading.overall.band)} (parity ${formatGradeBand(report.grading.parity.band)}, emulation ${formatGradeBand(report.grading.emulation.band)})`,
+        `Grade source: ${report.grading.source}`,
         `Frame localization: ${report.inspection.support.label} — ${report.inspection.support.summary}`,
     ];
 
@@ -333,9 +345,15 @@ async function assertFixturePathExists(fixturePath) {
         throw error;
     }
 
-    if (!fixtureStat.isFile() && !fixtureStat.isDirectory()) {
-        throw new Error(`Fixture path must be a file or directory: ${fixturePath}`);
+    if (fixtureStat.isFile()) {
+        return 'file';
     }
+
+    if (fixtureStat.isDirectory()) {
+        return 'directory';
+    }
+
+    throw new Error(`Fixture path must be a file or directory: ${fixturePath}`);
 }
 
 async function main() {
@@ -344,15 +362,15 @@ async function main() {
 
     // Validate the entry path before spawning the worker so missing-path errors
     // stay short and obvious instead of being wrapped in vite-node noise.
-    await assertFixturePathExists(resolvedFixturePath);
+    const fixtureKind = await assertFixturePathExists(resolvedFixturePath);
 
     const output = await runWorker(resolvedFixturePath, json, overrideStart, overrideProfile);
     const report = JSON.parse(output);
 
     if (json) {
-        console.log(JSON.stringify(toJsonReport(report, resolvedFixturePath), null, 2));
+        console.log(JSON.stringify(toJsonReport(report, resolvedFixturePath, fixtureKind), null, 2));
     } else {
-        printTextReport(report, resolvedFixturePath);
+        printTextReport(report, resolvedFixturePath, fixtureKind);
     }
 }
 

@@ -8,6 +8,7 @@ import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { compareLoggedAndReplayed } from './branchComparison';
 import { buildReplayValidationReport, summarizeValidationWarnings } from './validation';
+import { buildReplayValidationGrading } from './validationGrades';
 import type { ParsedAnalysisLog } from '../types';
 
 const insulinConfig = {
@@ -102,6 +103,9 @@ describe('replay validation reporting', () => {
         expect(report.fidelity.level).toBe('approximate');
         expect(report.runtime.mode).toBe('validation_only_unsupported');
         expect(report.summary.parityStatus).toBe('runtime_unsupported');
+        expect(report.grading.runtime.band).toBe('runtime_unsupported');
+        expect(report.grading.parity.band).toBe('runtime_unsupported');
+        expect(report.grading.overall.band).toBe('runtime_unsupported');
         expect(report.sections.runtimeUnsupported.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_replay_unsupported',
             'missing_seed_insulin_history24h',
@@ -124,6 +128,9 @@ describe('replay validation reporting', () => {
         expect(report.runtime.mode).toBe('exact_replay_supported');
         expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);
         expect(report.summary.parityStatus).toBe('drift_detected');
+        expect(report.grading.runtime.band).toBe('supported');
+        expect(report.grading.parity.band).toBe('out_of_band');
+        expect(report.grading.overall.band).toBe('out_of_band');
         expect(report.summary.firstOriginalDriftTime).toBe(firstDriftFrame?.time);
         expect(report.inspection.support.level).toBe('guarded');
         expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
@@ -412,6 +419,74 @@ describe('replay validation reporting', () => {
         expect(parsed.diagnostics.some((diagnostic) => diagnostic.code === 'checkpoint_reason_requires_split')).toBe(true);
         expect(report.sections.checkpointContinuity.map((warning) => warning.code)).toContain('checkpoint_reason_requires_split');
         expect(report.sections.importFidelity.map((warning) => warning.code)).not.toContain('checkpoint_reason_requires_split');
+    });
+
+    it('grades drift bands from the shared threshold contract', () => {
+        const exactGrading = buildReplayValidationGrading('exact_replay_supported', {
+            totalFrames: 1,
+            loggedFrameCount: 1,
+            originalWithinToleranceCount: 1,
+            originalWithinToleranceRatio: 1,
+            meanAbsBgDelta: 0,
+            meanAbsEventualBgDelta: 0,
+            maxAbsEventualBgDelta: 0,
+            maxAbsCurrentBasalDelta: 0,
+            maxAbsIobDelta: 0,
+            maxAbsRateDelta: 0,
+            maxAbsDurationDelta: 0,
+            maxAbsUnitsDelta: 0,
+            maxAbsVariableSensDelta: 0,
+            parityStatus: 'exact_parity',
+            emulationStatus: 'not_run',
+            emulatedDivergenceFrameCount: 0,
+            warnings: [],
+        });
+        const driftedGrading = buildReplayValidationGrading('exact_replay_supported', {
+            totalFrames: 1,
+            loggedFrameCount: 1,
+            originalWithinToleranceCount: 0,
+            originalWithinToleranceRatio: 0,
+            meanAbsBgDelta: 0,
+            meanAbsEventualBgDelta: 4,
+            maxAbsEventualBgDelta: 14.999,
+            maxAbsCurrentBasalDelta: 0,
+            maxAbsIobDelta: 0,
+            maxAbsRateDelta: 0,
+            maxAbsDurationDelta: 0,
+            maxAbsUnitsDelta: 0,
+            maxAbsVariableSensDelta: 0,
+            parityStatus: 'drift_detected',
+            firstOriginalDriftTime: 1710000000000,
+            emulationStatus: 'not_run',
+            emulatedDivergenceFrameCount: 0,
+            warnings: [],
+        });
+        const outOfBandGrading = buildReplayValidationGrading('exact_replay_supported', {
+            totalFrames: 1,
+            loggedFrameCount: 1,
+            originalWithinToleranceCount: 0,
+            originalWithinToleranceRatio: 0,
+            meanAbsBgDelta: 0,
+            meanAbsEventualBgDelta: 15,
+            maxAbsEventualBgDelta: 15,
+            maxAbsCurrentBasalDelta: 0,
+            maxAbsIobDelta: 0,
+            maxAbsRateDelta: 0,
+            maxAbsDurationDelta: 0,
+            maxAbsUnitsDelta: 0,
+            maxAbsVariableSensDelta: 0,
+            parityStatus: 'drift_detected',
+            firstOriginalDriftTime: 1710000000000,
+            emulationStatus: 'not_run',
+            emulatedDivergenceFrameCount: 0,
+            warnings: [],
+        });
+
+        expect(exactGrading.overall.band).toBe('exact');
+        expect(driftedGrading.parity.band).toBe('drifted');
+        expect(driftedGrading.overall.band).toBe('drifted');
+        expect(outOfBandGrading.parity.band).toBe('out_of_band');
+        expect(outOfBandGrading.overall.band).toBe('out_of_band');
     });
 
     it('dedupes validation warnings for UI consumption', () => {
