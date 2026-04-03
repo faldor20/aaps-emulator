@@ -181,23 +181,41 @@ function cloneGlucoseState(glucoseState: BranchGlucoseState): BranchGlucoseState
 }
 
 /**
+ * Lists the override-backed profile fields that changed between consecutive logged
+ * frames. The caller decides whether that change should merely disable an override
+ * or become an explicit counterfactual stop boundary.
+ */
+export function findOverrideConflictFields(
+    previousStep: DetermineBasalData | undefined,
+    currentStep: DetermineBasalData,
+    overrideProfile: OverrideProfile | undefined,
+): string[] {
+    if (!previousStep || !overrideProfile) {
+        return [];
+    }
+
+    const conflictingFields: string[] = [];
+
+    for (const key in overrideProfile) {
+        const typedKey = key as keyof OverrideProfileConfig;
+        if (
+            overrideProfile[typedKey] !== undefined
+            && previousStep.profile[typedKey as keyof AutoISFProfile] !== currentStep.profile[typedKey as keyof AutoISFProfile]
+        ) {
+            conflictingFields.push(key);
+        }
+    }
+
+    return conflictingFields;
+}
+
+/**
  * Stops applying an override once the logged profile itself changes beneath it.
  * This keeps overrides tied to a stable logged baseline rather than silently spanning
  * over unrelated profile changes in the imported log.
  */
 export function shouldContinueOverride(previousStep: DetermineBasalData | undefined, currentStep: DetermineBasalData, overrideProfile: OverrideProfile | undefined): boolean {
-    if (!previousStep || !overrideProfile) {
-        return true;
-    }
-
-    for (const key in overrideProfile) {
-        const typedKey = key as keyof OverrideProfileConfig;
-        if (overrideProfile[typedKey] !== undefined && previousStep.profile[typedKey as keyof AutoISFProfile] !== currentStep.profile[typedKey as keyof AutoISFProfile]) {
-            return false;
-        }
-    }
-
-    return true;
+    return findOverrideConflictFields(previousStep, currentStep, overrideProfile).length === 0;
 }
 
 function buildBranchFallbackCurrentTemp(state: ReplayBranchState, profile: AutoISFProfile, targetTime: number): CurrentTemp {

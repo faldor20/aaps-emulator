@@ -8,6 +8,7 @@ import type {
     EmulationResult,
     LoggedDetermineBasalOutcome,
     ParsedAnalysisLog,
+    ReplayCounterfactualStop,
     ReplayEventClass,
     ReplayFrame,
     ReplayValidationFrame,
@@ -163,6 +164,7 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
             )
             : undefined,
         emulatedVsOriginal: compareBranches(results[index]?.og, results[index]?.emulated),
+        counterfactualStop: results[index]?.diagnostics?.counterfactualStop,
     } satisfies ReplayValidationFrame));
 
     const baseReport: Omit<ReplayValidationReport, 'inspection'> = {
@@ -263,6 +265,7 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
     let emulatedBranchFrameCount = 0;
     let emulatedDivergenceFrameCount = 0;
     let firstEmulatedDivergenceTime: number | undefined;
+    let counterfactualStop: ReplayCounterfactualStop | undefined;
     let maxAbsEventualBgDelta = 0;
 
     for (const frame of frames) {
@@ -283,6 +286,10 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
             }
         }
 
+        if (!counterfactualStop && frame.counterfactualStop) {
+            counterfactualStop = frame.counterfactualStop;
+        }
+
         if (frame.emulated) {
             emulatedBranchFrameCount += 1;
             if (frame.emulatedVsOriginal && !frame.emulatedVsOriginal.matched) {
@@ -300,11 +307,13 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
             ? 'exact_parity'
             : 'drift_detected';
 
-    const emulationStatus: ReplayEmulationStatus = emulatedBranchFrameCount === 0
-        ? 'not_run'
-        : emulatedDivergenceFrameCount === 0
-            ? 'aligned_with_original'
-            : 'diverged_from_original';
+    const emulationStatus: ReplayEmulationStatus = counterfactualStop
+        ? 'stopped_by_override_conflict'
+        : emulatedBranchFrameCount === 0
+            ? 'not_run'
+            : emulatedDivergenceFrameCount === 0
+                ? 'aligned_with_original'
+                : 'diverged_from_original';
 
     return {
         totalFrames: frames.length,
@@ -325,6 +334,7 @@ export function summarizeReplayValidation(frames: readonly ReplayValidationFrame
         emulationStatus,
         emulatedDivergenceFrameCount,
         firstEmulatedDivergenceTime,
+        counterfactualStop,
         warnings: [],
     };
 }
@@ -472,6 +482,13 @@ function collectEmulatedDivergenceWarnings(report: ReplayValidationReport): Repl
         warnings.push({
             code: 'emulated_divergence_detected',
             message: 'Emulated branch diverges from original replay after the override point.',
+        });
+    }
+
+    if (report.summary.counterfactualStop) {
+        warnings.push({
+            code: 'counterfactual_stopped',
+            message: report.summary.counterfactualStop.message,
         });
     }
 

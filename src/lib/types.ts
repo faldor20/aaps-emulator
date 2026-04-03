@@ -1251,6 +1251,7 @@ export type ReplayValidationWarningCode =
     | 'large_original_drift'
     | 'original_drift_detected'
     | 'emulated_divergence_detected'
+    | 'counterfactual_stopped'
     | 'checkpoint_temp_conflict'
     | 'checkpoint_profile_conflict'
     | 'checkpoint_extended_bolus_conflict'
@@ -1264,9 +1265,24 @@ export type ReplayValidationWarning = {
     message: string;
 };
 
+export type ReplayCounterfactualStopReason = 'logged_profile_override_conflict';
+
+export type ReplayCounterfactualStop = {
+    status: 'stopped';
+    time: number;
+    timeIso: string;
+    reason: ReplayCounterfactualStopReason;
+    message: string;
+    conflictingFields: string[];
+};
+
 export type ReplayParityStatus = 'runtime_unsupported' | 'no_logged_results' | 'exact_parity' | 'drift_detected';
 
-export type ReplayEmulationStatus = 'not_run' | 'aligned_with_original' | 'diverged_from_original';
+export type ReplayEmulationStatus =
+    | 'not_run'
+    | 'aligned_with_original'
+    | 'diverged_from_original'
+    | 'stopped_by_override_conflict';
 
 export type ReplayValidationSections = {
     runtimeUnsupported: ReplayValidationWarning[];
@@ -1285,6 +1301,7 @@ export type ReplayValidationFrame = {
     emulated?: EmulationBranch;
     originalVsLogged?: BranchValidation;
     emulatedVsOriginal?: BranchValidation;
+    counterfactualStop?: ReplayCounterfactualStop;
 };
 
 export type ReplayValidationSummary = {
@@ -1306,6 +1323,7 @@ export type ReplayValidationSummary = {
     emulationStatus: ReplayEmulationStatus;
     emulatedDivergenceFrameCount: number;
     firstEmulatedDivergenceTime?: number;
+    counterfactualStop?: ReplayCounterfactualStop;
     warnings: ReplayValidationWarning[];
 };
 
@@ -1373,7 +1391,8 @@ export type ReplayInspectionStatus =
     | 'drift_detected'
     | 'not_run'
     | 'aligned'
-    | 'diverged';
+    | 'diverged'
+    | 'stopped';
 
 export type ReplayInspectionValueSnapshot = {
     bg?: number;
@@ -1403,6 +1422,7 @@ export type ReplayInspectionComparison = {
     status: ReplayInspectionStatus;
     reasons: string[];
     deltas: ReplayInspectionDeltaDetail[];
+    counterfactualStop?: ReplayCounterfactualStop;
 };
 
 export type ReplayInspectionBranchSnapshot = {
@@ -1437,6 +1457,7 @@ export type ReplayInspectionEventSummary = {
     support: ReplayInspectionSupport;
     reasons: string[];
     deltas: ReplayInspectionDeltaDetail[];
+    counterfactualStop?: ReplayCounterfactualStop;
     explanation?: ReplaySelectedFrameInspection;
 };
 
@@ -1488,6 +1509,7 @@ export type ReplayResultDiagnostics = {
     originalContext: ReplayBranchContext;
     emulatedContext?: ReplayBranchContext;
     emulatedBranchExecuted: boolean;
+    counterfactualStop?: ReplayCounterfactualStop;
     emulatedHistoryGrowthCount: number;
     originalEffectiveBasalRate?: number;
     emulatedEffectiveBasalRate?: number;

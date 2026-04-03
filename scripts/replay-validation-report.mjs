@@ -205,6 +205,7 @@ function toJsonReport(report, fixturePath) {
             timeIso: new Date(frame.time).toISOString(),
             originalVsLogged: frame.originalVsLogged,
             emulatedVsOriginal: frame.emulatedVsOriginal,
+            counterfactualStop: frame.counterfactualStop,
         })),
     };
 }
@@ -236,6 +237,11 @@ function printTextReport(report, fixturePath) {
     lines.push(`- max rate drift: ${round(report.summary.maxAbsRateDelta)}`);
     lines.push(`- emulation status: ${report.summary.emulationStatus}`);
     lines.push(`- emulated divergence frames: ${report.summary.emulatedDivergenceFrameCount}`);
+
+    if (report.summary.counterfactualStop) {
+        lines.push(`- counterfactual stop: ${report.summary.counterfactualStop.timeIso}`);
+        lines.push(`- stop reason: ${report.summary.counterfactualStop.message}`);
+    }
 
     if (report.summary.firstOriginalDriftTime !== undefined) {
         lines.push(`- first original drift: ${formatValidationTime(report.summary.firstOriginalDriftTime)}`);
@@ -269,9 +275,11 @@ function printTextReport(report, fixturePath) {
         const originalText = original?.hasReference
             ? (original.matched ? 'original ok' : `original drift ${JSON.stringify(original.deltas)}`)
             : 'original n/a';
-        const emulatedText = emulated
-            ? (emulated.matched ? 'emulated aligned' : `emulated diverged ${JSON.stringify(emulated.deltas)}`)
-            : 'emulated n/a';
+        const emulatedText = frame.counterfactualStop
+            ? `emulated stopped (${frame.counterfactualStop.message})`
+            : emulated
+                ? (emulated.matched ? 'emulated aligned' : `emulated diverged ${JSON.stringify(emulated.deltas)}`)
+                : 'emulated n/a';
         lines.push(`- ${time}: ${originalText}; ${emulatedText}`);
     }
 

@@ -8,6 +8,7 @@ import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { compareLoggedAndReplayed } from './branchComparison';
 import { buildReplayValidationReport, summarizeValidationWarnings } from './validation';
+import type { ParsedAnalysisLog } from '../types';
 
 const insulinConfig = {
     dia: 9,
@@ -16,6 +17,53 @@ const insulinConfig = {
     useCustomPeakTime: true,
     insulinPeakTime: 55,
 };
+
+function cloneParsedWithFrameSequence(
+    logText: string,
+    nextFrames: Array<{
+        minutesLater: number;
+        glucoseDelta?: number;
+        profilePatch?: Partial<ParsedAnalysisLog['frames'][number]['input']['profile']>;
+    }>,
+) {
+    const parsed = parseLog(logText);
+    const first = parsed.frames[0];
+    const frames = [
+        first,
+        ...nextFrames.map(({ minutesLater, glucoseDelta, profilePatch }, index) => {
+            const nextTime = first.input.currentTime + (minutesLater * 60_000);
+            const nextDelta = glucoseDelta ?? ((index + 1) * 4);
+            const nextGlucose = first.input.glucoseStatus.glucose + nextDelta;
+
+            return {
+                ...first,
+                timestamp: nextTime,
+                input: {
+                    ...first.input,
+                    currentTime: nextTime,
+                    glucoseStatus: {
+                        ...first.input.glucoseStatus,
+                        glucose: nextGlucose,
+                        delta: nextDelta,
+                        short_avgdelta: nextDelta,
+                        long_avgdelta: nextDelta,
+                        date: nextTime,
+                    },
+                    profile: {
+                        ...first.input.profile,
+                        ...profilePatch,
+                    },
+                },
+            };
+        }),
+    ];
+
+    return {
+        ...parsed,
+        frames,
+        steps: frames.map((frame) => frame.input),
+    };
+}
 
 describe('replay validation reporting', () => {
     it('reports seeded v3 fixtures as exact with runtime support for the currently executed families', () => {
@@ -101,6 +149,50 @@ describe('replay validation reporting', () => {
         expect(report.inspection.firstEmulatedDivergence.time).toBe(report.summary.firstEmulatedDivergenceTime);
         expect(report.inspection.firstEmulatedDivergence.label).toBe('Emulated branch vs original branch');
         expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toContain('emulated_divergence_detected');
+    });
+
+    it('reports a late logged override conflict as an explicit counterfactual stop', () => {
+        const parsed = cloneParsedWithFrameSequence(tempBasalLog, [
+            { minutesLater: 5 },
+            { minutesLater: 10, profilePatch: { target_bg: 104 } },
+            { minutesLater: 15, profilePatch: { target_bg: 104 } },
+        ]);
+        const report = buildReplayValidationReport(
+            parsed,
+            runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38, target_bg: 95 }),
+        );
+
+        expect(report.summary.emulationStatus).toBe('stopped_by_override_conflict');
+        expect(report.summary.counterfactualStop).toMatchObject({
+            status: 'stopped',
+            reason: 'logged_profile_override_conflict',
+            conflictingFields: ['target_bg'],
+        });
+        expect(report.summary.counterfactualStop?.time).toBe(parsed.frames[2].input.currentTime);
+        expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
+        expect(report.summary.firstEmulatedDivergenceTime).toBe(parsed.frames[0].input.currentTime);
+        expect(report.frames[2].counterfactualStop?.time).toBe(parsed.frames[2].input.currentTime);
+        expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toEqual(expect.arrayContaining([
+            'emulated_divergence_detected',
+            'counterfactual_stopped',
+        ]));
+    });
+
+    it('keeps stopped counterfactual runs distinct from diverged runs when the stop happens at the first split frame', () => {
+        const parsed = cloneParsedWithFrameSequence(tempBasalLog, [
+            { minutesLater: 5, profilePatch: { sens: 44 } },
+        ]);
+        const splitTime = parsed.frames[1].input.currentTime;
+        const report = buildReplayValidationReport(
+            parsed,
+            runReplayEmulation(parsed, insulinConfig, splitTime, { sens: 38 }),
+        );
+
+        expect(report.summary.emulationStatus).toBe('stopped_by_override_conflict');
+        expect(report.summary.firstEmulatedDivergenceTime).toBeUndefined();
+        expect(report.summary.counterfactualStop?.time).toBe(splitTime);
+        expect(report.inspection.firstEmulatedDivergence.status).toBe('stopped');
+        expect(report.inspection.firstEmulatedDivergence.time).toBe(splitTime);
     });
 
     it('surfaces checkpoint conflict warnings in validation sections', () => {

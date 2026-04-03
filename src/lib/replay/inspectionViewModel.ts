@@ -139,6 +139,8 @@ export function formatReplayInspectionStatus(
             return 'Aligned with original';
         case 'diverged':
             return 'Diverged from original';
+        case 'stopped':
+            return 'Stopped at override conflict';
     }
 }
 
@@ -160,6 +162,9 @@ function summarizeInspectionEvent(
             return 'No first emulated divergence frame was found.';
         case 'diverged':
             return 'First emulated divergence frame is available for detailed inspection.';
+        case 'stopped':
+            return event.counterfactualStop?.message
+                ?? 'Counterfactual replay stopped at a logged override conflict.';
     }
 }
 

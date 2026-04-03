@@ -4,6 +4,7 @@ import type {
     EmulationBranch,
     EmulationResult,
     ReplayBranchContext,
+    ReplayCounterfactualStop,
     ReplayFrame,
     ReplayInspectionBranchSnapshot,
     ReplayInspectionComparison,
@@ -202,7 +203,15 @@ function buildOriginalComparisonStatus(validation: BranchValidation | undefined)
     return validation.matched ? 'within_tolerance' : 'drift_detected';
 }
 
-function buildEmulatedComparisonStatus(validation: BranchValidation | undefined, emulatedBranchExecuted: boolean): ReplayInspectionStatus {
+function buildEmulatedComparisonStatus(
+    validation: BranchValidation | undefined,
+    emulatedBranchExecuted: boolean,
+    counterfactualStop: ReplayCounterfactualStop | undefined,
+): ReplayInspectionStatus {
+    if (counterfactualStop) {
+        return 'stopped';
+    }
+
     if (!emulatedBranchExecuted) {
         return 'not_run';
     }
@@ -216,13 +225,15 @@ function buildComparison(
     validation: BranchValidation | undefined,
     reference: ReplayInspectionValueSnapshot | undefined,
     candidate: ReplayInspectionValueSnapshot | undefined,
+    counterfactualStop?: ReplayCounterfactualStop,
 ): ReplayInspectionComparison {
     return {
         kind,
         label: COMPARISON_LABELS[kind],
         status,
-        reasons: validation?.reasons ?? [],
+        reasons: counterfactualStop ? [counterfactualStop.message] : (validation?.reasons ?? []),
         deltas: buildDeltaDetails(validation, reference, candidate),
+        counterfactualStop,
     };
 }
 
@@ -255,6 +266,7 @@ export function buildSelectedFrameInspection(
     const emulatedContext = result?.diagnostics?.emulatedContext;
     const executionMode = result?.diagnostics?.executionMode;
     const emulatedBranchExecuted = result?.diagnostics?.emulatedBranchExecuted ?? false;
+    const counterfactualStop = reportFrame?.counterfactualStop;
 
     return {
         time: selectedTime,
@@ -272,10 +284,11 @@ export function buildSelectedFrameInspection(
             ),
             emulatedVsOriginal: buildComparison(
                 'emulated_vs_original',
-                buildEmulatedComparisonStatus(reportFrame?.emulatedVsOriginal, emulatedBranchExecuted),
+                buildEmulatedComparisonStatus(reportFrame?.emulatedVsOriginal, emulatedBranchExecuted, counterfactualStop),
                 reportFrame?.emulatedVsOriginal,
                 originalValues,
                 emulatedValues,
+                counterfactualStop,
             ),
         },
         branches: {
@@ -293,6 +306,7 @@ function buildEventSummary(
     frames: readonly ReplayFrame[],
     results: readonly EmulationResult[],
     report: ReplayValidationReport,
+    counterfactualStop?: ReplayCounterfactualStop,
 ): ReplayInspectionEventSummary {
     const explanation = time === undefined
         ? undefined
@@ -310,8 +324,9 @@ function buildEventSummary(
         timeIso: formatTimeIso(time),
         frameIndex: explanation?.frameIndex,
         support: buildSupport(report),
-        reasons: comparison?.reasons ?? [],
+        reasons: comparison?.reasons ?? (counterfactualStop ? [counterfactualStop.message] : []),
         deltas: comparison?.deltas ?? [],
+        counterfactualStop,
         explanation,
     };
 }
@@ -336,6 +351,10 @@ export function buildReplayInspectionModel(
                 ? buildEventSummary('original_vs_logged', 'within_tolerance', undefined, frames, results, report)
                 : buildEventSummary('original_vs_logged', 'drift_detected', report.summary.firstOriginalDriftTime, frames, results, report);
 
+    const emulatedStop = report.summary.emulationStatus === 'stopped_by_override_conflict'
+        ? report.summary.counterfactualStop
+        : undefined;
+
     const firstEmulatedDivergence = report.summary.emulationStatus === 'not_run'
         ? buildEventSummary(
             'emulated_vs_original',
@@ -345,9 +364,11 @@ export function buildReplayInspectionModel(
             results,
             report,
         )
-        : report.summary.firstEmulatedDivergenceTime === undefined
-            ? buildEventSummary('emulated_vs_original', 'aligned', undefined, frames, results, report)
-            : buildEventSummary('emulated_vs_original', 'diverged', report.summary.firstEmulatedDivergenceTime, frames, results, report);
+        : report.summary.emulationStatus === 'stopped_by_override_conflict' && report.summary.firstEmulatedDivergenceTime === undefined
+            ? buildEventSummary('emulated_vs_original', 'stopped', emulatedStop?.time, frames, results, report, emulatedStop)
+            : report.summary.firstEmulatedDivergenceTime === undefined
+                ? buildEventSummary('emulated_vs_original', 'aligned', undefined, frames, results, report, emulatedStop)
+                : buildEventSummary('emulated_vs_original', 'diverged', report.summary.firstEmulatedDivergenceTime, frames, results, report, emulatedStop);
 
     return {
         support,

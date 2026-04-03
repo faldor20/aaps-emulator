@@ -64,6 +64,8 @@
                 return 'aligned with original';
             case 'diverged_from_original':
                 return 'diverged from original';
+            case 'stopped_by_override_conflict':
+                return 'stopped at override conflict';
             default:
                 return 'unknown';
         }
@@ -97,6 +99,7 @@
         switch (status) {
             case 'drift_detected':
             case 'diverged':
+            case 'stopped':
                 return 'border-amber-200 bg-amber-50/70';
             case 'runtime_unsupported':
             case 'not_run':
