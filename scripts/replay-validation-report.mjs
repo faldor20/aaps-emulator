@@ -9,10 +9,25 @@ import { spawn } from 'node:child_process';
 
 const VALIDATION_SECTION_LABELS = {
     runtimeUnsupported: 'Runtime unsupported',
+    runtimeNotes: 'Runtime notes',
     importFidelity: 'Import fidelity',
+    checkpointContinuity: 'Checkpoint continuity',
     originalParity: 'Original parity',
     emulatedDivergence: 'Emulated divergence',
+    pumpEnactment: 'Pump enactment',
 };
+
+// Keep the CLI section order aligned with the in-app report shape so humans and
+// tests inspect the same grouped warning buckets.
+const VALIDATION_SECTION_ORDER = [
+    'runtimeUnsupported',
+    'runtimeNotes',
+    'importFidelity',
+    'checkpointContinuity',
+    'originalParity',
+    'emulatedDivergence',
+    'pumpEnactment',
+];
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
@@ -87,6 +102,12 @@ function round(value) {
     return Number(value.toFixed(3));
 }
 
+function buildWarningSectionCounts(sections) {
+    return Object.fromEntries(
+        VALIDATION_SECTION_ORDER.map((sectionKey) => [sectionKey, sections?.[sectionKey]?.length ?? 0]),
+    );
+}
+
 function toJsonReport(report, fixturePath) {
     return {
         fixturePath,
@@ -104,8 +125,14 @@ function toJsonReport(report, fixturePath) {
             maxAbsDurationDelta: round(report.summary.maxAbsDurationDelta),
             maxAbsUnitsDelta: round(report.summary.maxAbsUnitsDelta),
             maxAbsVariableSensDelta: round(report.summary.maxAbsVariableSensDelta),
-            firstOriginalDriftTimeIso: report.summary.firstOriginalDriftTime ? new Date(report.summary.firstOriginalDriftTime).toISOString() : undefined,
-            firstEmulatedDivergenceTimeIso: report.summary.firstEmulatedDivergenceTime ? new Date(report.summary.firstEmulatedDivergenceTime).toISOString() : undefined,
+            unsupportedReasonCodes: report.runtime.unsupportedReasons.map((reason) => reason.code),
+            warningSectionCounts: buildWarningSectionCounts(report.sections),
+            firstOriginalDriftTimeIso: report.summary.firstOriginalDriftTime !== undefined
+                ? new Date(report.summary.firstOriginalDriftTime).toISOString()
+                : undefined,
+            firstEmulatedDivergenceTimeIso: report.summary.firstEmulatedDivergenceTime !== undefined
+                ? new Date(report.summary.firstEmulatedDivergenceTime).toISOString()
+                : undefined,
         },
         frames: report.frames.map((frame) => ({
             time: frame.time,
@@ -119,6 +146,7 @@ function toJsonReport(report, fixturePath) {
 function printTextReport(report, fixturePath) {
     const formatValidationTime = (time) => time === undefined ? undefined : new Date(time).toISOString();
     const lines = [
+        'Replay Validation Report',
         `Fixture: ${fixturePath}`,
         `Fidelity: ${report.fidelity.level}`,
         `Runtime: ${report.runtime.mode}`,
@@ -146,7 +174,7 @@ function printTextReport(report, fixturePath) {
         lines.push(`- first emulated divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
     }
 
-    for (const sectionKey of ['runtimeUnsupported', 'importFidelity', 'originalParity', 'emulatedDivergence']) {
+    for (const sectionKey of VALIDATION_SECTION_ORDER) {
         const sectionWarnings = report.sections?.[sectionKey] ?? [];
         if (sectionWarnings.length === 0) {
             continue;

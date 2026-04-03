@@ -6,7 +6,6 @@ import seededLog from './fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import tempBasalLog from './fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import v3FoundationLog from './fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
 import analysisV3Log from '../../test-data/analysis-v3.log?raw';
-import analysisV3LongLog from '../../test-data/analysis-v3-long.log?raw';
 import { createImportedAnalysisSources, parseAnalysisImport } from './analysisImport';
 import { normalizeSavedLogEntry } from './indexdb';
 import { parseLog, rehydrateParsedLog } from './readaapslog';
@@ -338,9 +337,35 @@ describe('parseLog v3-only import handling', () => {
         });
     });
 
-    it('allows exact replay for v3 logs without bolus events when no bolus stream exists', () => {
-        const parsed = parseLog(analysisV3LongLog);
+    it('allows exact replay for seeded v3 logs when the replay window has no bolus stream', () => {
+        const frameInput = parseLog(determineOnlyLog).frames[0].input;
+        const seedTimestamp = 1710000000000;
+        const seedRecord = buildMinimalSeedRecord(seedTimestamp, 'seed-no-bolus-stream');
 
+        // Keep only temp-basal loop history so this boundary does not pass because
+        // the helper accidentally carried a bolus stream in from its defaults.
+        seedRecord.replaySeed.insulin.history = [{
+            kind: 'temp_basal',
+            entityId: 'seed-temp-only',
+            timestamp: new Date(seedTimestamp - 300_000).toISOString(),
+            rate: 0.9,
+            duration: 30,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history;
+        seedRecord.replaySeed.insulin.history24 = [{
+            kind: 'temp_basal',
+            entityId: 'seed-temp-only-24',
+            timestamp: new Date(seedTimestamp - 600_000).toISOString(),
+            rate: 0.8,
+            duration: 30,
+        }] as unknown as typeof seedRecord.replaySeed.insulin.history24;
+
+        const parsed = parseLog(stringifyRecords(
+            seedRecord,
+            { schemaVersion: 3, event: 'treatment.temp_basal', timestamp: seedTimestamp, action: 'start', entityId: 'temp-1', tempBasal: { startTime: seedTimestamp, rate: 0.9, duration: 30, isAbsolute: true } },
+            { schemaVersion: 3, event: 'aps.determine_basal', timestamp: seedTimestamp, algorithm: 'AUTO_ISF', inputs: JSON.parse(JSON.stringify({ ...frameInput, currentTime: seedTimestamp, glucoseStatus: { ...frameInput.glucoseStatus, date: seedTimestamp, glucose: 140 }, currentTemp: { temp: 'absolute', duration: 0, rate: 0.9, minutesrunning: 0 } })), result: {} },
+        ));
+
+        expect(parsed.loopEvents.map((event) => event.kind)).toEqual(['temp_basal']);
         expect(parsed.replayRuntime.mode).toBe('exact_replay_supported');
         expect(parsed.replayRuntime.unsupportedReasons).toEqual([]);
         expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);

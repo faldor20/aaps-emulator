@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import partialApproximateLog from '../fixtures/analysis-log.schema-v3.partial-seed.jsonl?raw';
 import seededExactLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import tempBasalLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
+import analysisV3Log from '../../../test-data/analysis-v3.log?raw';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { compareLoggedAndReplayed } from './branchComparison';
@@ -60,6 +61,26 @@ describe('replay validation reporting', () => {
             'insufficient_v3_coverage',
         ]));
         expect(summarizeValidationWarnings(report)).toContain('Runtime replay did not execute for this log.');
+    });
+
+    it('keeps real-log drift metadata and grouped sections mechanically inspectable', () => {
+        const parsed = parseLog(analysisV3Log);
+        const report = buildReplayValidationReport(parsed, runReplayEmulation(parsed, insulinConfig));
+        const firstDriftFrame = report.frames.find(
+            (frame) => frame.originalVsLogged?.hasReference && !frame.originalVsLogged.matched,
+        );
+
+        expect(report.runtime.mode).toBe('exact_replay_supported');
+        expect(parsed.checkpointValidations.every((validation) => validation.matched)).toBe(true);
+        expect(report.summary.parityStatus).toBe('drift_detected');
+        expect(report.summary.firstOriginalDriftTime).toBe(firstDriftFrame?.time);
+        expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
+            'runtime_support_note_checkpoint_meals',
+            'runtime_support_note_checkpoint_temp_rounding',
+            'runtime_support_note_extended_bolus',
+        ]));
+        expect(report.sections.originalParity.map((warning) => warning.code)).toContain('large_original_drift');
+        expect(report.sections.checkpointContinuity).toEqual([]);
     });
 
     it('reports emulated divergence on override runs for v3 fixtures', () => {

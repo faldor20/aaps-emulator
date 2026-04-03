@@ -1,50 +1,50 @@
-import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
+import { execa } from 'execa';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(scriptDir, '..');
-const reportScriptPath = join(repoRoot, 'scripts', 'replay-validation-report.mjs');
-const fixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.temp-basal.jsonl');
-const partialFixturePath = join(repoRoot, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.partial-seed.jsonl');
+const SCRIPT_PATH = resolve(fileURLToPath(import.meta.url), '../replay-validation-report.mjs');
+const LOG_PATH = resolve(process.cwd(), 'test-data/analysis-v3.log');
+const SECTION_KEYS = [
+    'runtimeUnsupported',
+    'runtimeNotes',
+    'importFidelity',
+    'checkpointContinuity',
+    'originalParity',
+    'emulatedDivergence',
+    'pumpEnactment',
+];
 
-describe('replay-validation-report CLI', () => {
-    it('reports emulated divergence when an override scenario is supplied', () => {
-        const output = execFileSync(process.execPath, [
-            reportScriptPath,
-            '--json',
-            '--override-start',
-            '1710000000000',
-            '--override-profile',
-            '{"sens":38}',
-            fixturePath,
-        ], {
-            cwd: repoRoot,
-            encoding: 'utf8',
-        });
+describe('replay-validation-report script', () => {
+    it('produces machine-readable grouped sections and first-drift metadata', async () => {
+        const { stdout } = await execa('node', [SCRIPT_PATH, LOG_PATH, '--json']);
+        const report = JSON.parse(stdout);
 
-        const report = JSON.parse(output);
-
-        expect(report.summary.emulationStatus).toBe('diverged_from_original');
-        expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
-        expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toContain('emulated_divergence_detected');
-        expect(report.frames.some((frame) => frame.emulatedVsOriginal && frame.emulatedVsOriginal.matched === false)).toBe(true);
+        expect(report.fixturePath).toBe(LOG_PATH);
+        expect(report.runtime.mode).toBe('exact_replay_supported');
+        expect(report.summary.parityStatus).toBe('drift_detected');
+        expect(typeof report.summary.firstOriginalDriftTime).toBe('number');
+        expect(report.summary.firstOriginalDriftTimeIso).toBe(
+            new Date(report.summary.firstOriginalDriftTime).toISOString(),
+        );
+        expect(report.summary.unsupportedReasonCodes).toEqual([]);
+        expect(Object.keys(report.summary.warningSectionCounts)).toEqual(SECTION_KEYS);
+        expect(report.summary.warningSectionCounts.runtimeNotes).toBeGreaterThan(0);
+        expect(report.summary.warningSectionCounts.originalParity).toBeGreaterThan(0);
+        expect(report.sections.originalParity.map((warning) => warning.code)).toContain(
+            'large_original_drift',
+        );
     });
 
-    it('renders grouped warning sections in text mode', () => {
-        const output = execFileSync(process.execPath, [
-            reportScriptPath,
-            partialFixturePath,
-        ], {
-            cwd: repoRoot,
-            encoding: 'utf8',
-        });
+    it('produces human-readable grouped warning sections by default', async () => {
+        const { stdout } = await execa('node', [SCRIPT_PATH, LOG_PATH]);
 
-        expect(output).toContain('Runtime unsupported:');
-        expect(output).toContain('Aggregate metrics:');
-        expect(output).not.toContain('Import fidelity:');
-        expect(output).not.toContain('Warnings:');
+        expect(stdout).toContain('Replay Validation Report');
+        expect(stdout).toContain(`Fixture: ${LOG_PATH}`);
+        expect(stdout).toContain('Runtime notes:');
+        expect(stdout).toContain('Original parity:');
+        expect(stdout).toContain('first original drift:');
+        expect(stdout).toContain('[large_original_drift]');
+        expect(stdout).toContain('Per-frame drift:');
     });
 });
