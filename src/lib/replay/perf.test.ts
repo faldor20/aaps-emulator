@@ -34,6 +34,19 @@ describe('replay performance and growth guards', () => {
         });
     });
 
+    it('keeps branch-local diagnostics compact enough for bounded-growth checks', () => {
+        const parsed = parseLog(seededExactLog);
+        const results = runReplayEmulation(parsed, insulinConfig);
+        const serialized = JSON.stringify(results[0].diagnostics);
+
+        expect(results[0].diagnostics?.originalContext).toBeDefined();
+        expect(serialized).not.toContain('"sharedState":');
+        expect(serialized).not.toContain('"glucoseSamples":');
+        expect(serialized).not.toContain('"basalprofile":');
+        expect(serialized).not.toContain('"treatmentStore":');
+        expect(serialized).not.toContain('"appliedTreatments":');
+    });
+
     it('counts only actual emulated branch execution in override scenarios', () => {
         const parsed = parseLog(multiStepDivergenceLog);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime + 1, { sens: 38 });

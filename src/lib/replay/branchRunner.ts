@@ -38,6 +38,7 @@ import type {
     IobData,
     OverrideProfile,
     OverrideProfileConfig,
+    ReplayBranchContext,
     ReplayBranchMode,
     ReplayBranchState,
     ReplayCheckpointRuntimeSnapshot,
@@ -71,6 +72,7 @@ type RunBranchFrameOutput = {
     glucoseState: BranchGlucoseState;
     rawResult: ReturnType<typeof determineBasal>;
     validation: BranchValidation;
+    context: ReplayBranchContext;
 };
 
 /**
@@ -326,6 +328,38 @@ export function snapshotReplayStateFootprint(state: ReplayBranchState): ReplaySt
         activeTempDuration: state.activeTemp?.duration,
         firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment,
         fixedNonLoopEventApplicationCount: state.fixedNonLoopEventApplicationCount,
+    };
+}
+
+/**
+ * Keeps per-frame diagnostics compact and branch-local.
+ * We snapshot only the determine-basal inputs that explain drift, not the mutable
+ * branch state objects themselves, so long logs do not accumulate whole-state copies.
+ */
+export function snapshotReplayBranchContext(state: ReplayBranchState, step: DetermineBasalData): ReplayBranchContext {
+    const latestTreatment = state.treatmentStore[state.treatmentStore.length - 1];
+    const latestAppliedTreatment = state.appliedTreatments[state.appliedTreatments.length - 1]?.payload.historyItem;
+
+    return {
+        activeTemp: { ...step.currentTemp },
+        derivedProfile: {
+            current_basal: step.profile.current_basal,
+            target_bg: step.profile.target_bg,
+            min_bg: step.profile.min_bg,
+            max_bg: step.profile.max_bg,
+            sens: step.profile.sens,
+            carb_ratio: step.profile.carb_ratio,
+            profile_percentage: step.profile.profile_percentage ?? 100,
+            temptargetSet: step.profile.temptargetSet ?? false,
+        },
+        recentTreatments: {
+            latestTreatment: latestTreatment ? toTreatmentSummary(latestTreatment) : undefined,
+            latestAppliedTreatment: latestAppliedTreatment ? toTreatmentSummary(latestAppliedTreatment) : undefined,
+            firstPostSplitEmittedTreatment: state.firstPostSplitEmittedTreatment
+                ? { ...state.firstPostSplitEmittedTreatment }
+                : undefined,
+            hasEmulatedDosingHistory: state.hasEmulatedDosingHistory,
+        },
     };
 }
 
@@ -599,11 +633,14 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
         }
     }
 
+    const context = snapshotReplayBranchContext(state, step);
+
     return {
         state,
         branch,
         glucoseState,
         rawResult,
         validation,
+        context,
     };
 }

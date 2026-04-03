@@ -330,6 +330,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
 
         let emulatedBranch = undefined;
         let emulatedBranchExecuted = false;
+        let emulatedContext: typeof originalFrame.context | undefined = undefined;
         if (splitActivated && reachedSplitFrame) {
             const glucoseStateOverride = policy.shouldApplyOverride
                 ? deriveReplayGlucoseStatus(
@@ -360,6 +361,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             });
             emulatedBranchExecuted = true;
             emulatedState = emulatedFrame.state;
+            emulatedContext = emulatedFrame.context;
             emulatedPostSplitLoggedLoopDosingApplicationCount = emulatedState.loggedLoopDosingApplicationCount;
             emulatedState = {
                 ...emulatedState,
@@ -419,6 +421,8 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 executionMode,
                 originalState: snapshotReplayStateFootprint(originalState),
                 emulatedState: snapshotReplayStateFootprint(emulatedState),
+                originalContext: originalFrame.context,
+                emulatedContext,
                 emulatedBranchExecuted,
                 emulatedHistoryGrowthCount: Math.max(0, emulatedState.treatmentStore.length - originalState.treatmentStore.length),
                 originalEffectiveBasalRate: ogBranch.effectiveBasalRate,

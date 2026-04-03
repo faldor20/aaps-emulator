@@ -1334,6 +1334,26 @@ export type ReplayStateFootprint = {
     fixedNonLoopEventApplicationCount: number;
 };
 
+export type ReplayBranchTempContext = Pick<CurrentTemp, 'temp' | 'rate' | 'duration' | 'minutesrunning'>;
+
+export type ReplayBranchDerivedProfile = Pick<
+    AutoISFProfile,
+    'current_basal' | 'target_bg' | 'min_bg' | 'max_bg' | 'sens' | 'carb_ratio' | 'profile_percentage' | 'temptargetSet'
+>;
+
+export type ReplayRecentTreatmentContext = {
+    latestTreatment?: ReplayTreatmentSummary;
+    latestAppliedTreatment?: ReplayTreatmentSummary;
+    firstPostSplitEmittedTreatment?: ReplayTreatmentSummary;
+    hasEmulatedDosingHistory: boolean;
+};
+
+export type ReplayBranchContext = {
+    activeTemp: ReplayBranchTempContext;
+    derivedProfile: ReplayBranchDerivedProfile;
+    recentTreatments: ReplayRecentTreatmentContext;
+};
+
 export type ReplaySharedGlucoseSample = {
     entityId?: string;
     time: number;
@@ -1373,6 +1393,8 @@ export type ReplayResultDiagnostics = {
     executionMode?: ReplayExecutionMode;
     originalState: ReplayStateFootprint;
     emulatedState: ReplayStateFootprint;
+    originalContext: ReplayBranchContext;
+    emulatedContext?: ReplayBranchContext;
     emulatedBranchExecuted: boolean;
     emulatedHistoryGrowthCount: number;
     originalEffectiveBasalRate?: number;

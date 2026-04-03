@@ -306,6 +306,8 @@ describe('runReplayEmulation', () => {
 
         expect(results[0].emulated).toBeUndefined();
         expect(results[0].og.insulin.iob).toBeGreaterThan(0);
+        expect(results[0].diagnostics?.originalContext).toBeDefined();
+        expect(results[0].diagnostics?.emulatedContext).toBeUndefined();
     });
 
     it('keeps no-divergence replay aligned when override does not change sensitivity', () => {
@@ -337,10 +339,33 @@ describe('runReplayEmulation', () => {
         expect(first.diagnostics?.emulatedBranchExecuted).toBe(true);
         expect(first.diagnostics?.originalState).toBeDefined();
         expect(first.diagnostics?.emulatedState).toBeDefined();
+        expect(first.diagnostics?.originalContext).toMatchObject({
+            derivedProfile: {
+                current_basal: expect.any(Number),
+                target_bg: expect.any(Number),
+                sens: expect.any(Number),
+            },
+            activeTemp: {
+                rate: expect.any(Number),
+                duration: expect.any(Number),
+            },
+        });
+        expect(first.diagnostics?.emulatedContext).toMatchObject({
+            recentTreatments: {
+                hasEmulatedDosingHistory: expect.any(Boolean),
+            },
+        });
         expect(first.diagnostics?.originalEffectiveBasalRate).toBeDefined();
         expect(first.diagnostics?.emulatedEffectiveBasalRate).toBeDefined();
         expect((first.diagnostics?.emulatedState.treatmentStoreCounts.bolus ?? 0) + (first.diagnostics?.emulatedState.treatmentStoreCounts.tempBasal ?? 0)).toBe(first.diagnostics?.emulatedState.treatmentStoreCount);
         expect(first.diagnostics?.emulatedState.firstPostSplitEmittedTreatment).toBeDefined();
+
+        const serialized = JSON.stringify(first.diagnostics);
+        expect(serialized).not.toContain('"sharedState":');
+        expect(serialized).not.toContain('"glucoseSamples":');
+        expect(serialized).not.toContain('"basalprofile":');
+        expect(serialized).not.toContain('"treatmentStore":');
+        expect(serialized).not.toContain('"appliedTreatments":');
     });
 
     it('reports counterfactual mode when post-split inputs diverge', () => {
