@@ -1,103 +1,121 @@
 <script lang="ts">
-
     import { main_chart } from "$lib/charting";
     import { autoisf_chart } from "$lib/autoisf_chart";
     import Chart from "$lib/charts/Chart.svelte";
     import { init } from "echarts/core";
-    import { onMount } from "svelte";
     import type { ECMouseEvent } from "$lib/charts/events";
     import type { EChartsType } from "echarts";
     import DataEditor from "$lib/dataEditor.svelte";
-  
+    import ReplayStatusCard from "$lib/replayStatusCard.svelte";
+
     import {
-      activePredictionComparison,
-      bgDisplayMax,
-      overriddenStep,
-      profileOverrideConfig,
-      results,
-      bolusData,
-      is_mg_dl,
-      replayValidationSummary,
-      steps,
-      originalLogContent
+        activePredictionComparison,
+        bgDisplayMax,
+        overriddenStep,
+        profileOverrideConfig,
+        results,
+        bolusData,
+        is_mg_dl,
+        steps,
+        originalLogContent,
     } from "./mainState";
-  
+
     import * as nano from "nanostores";
-    import { applyPredictionSelectionClick, syncPredictionSelectionOverlay } from "$lib/charting";
-    type ValidationWarning = { message: string };
-    type ValidationSections = Record<string, ValidationWarning[]>;
+    import { syncPredictionSelectionOverlay } from "$lib/charting";
     let chartOptions: any = $state({});
     let autoISFChartOptions: any = $state({});
-    let onclick: ( event: CustomEvent<ECMouseEvent>) => void;
-    let myChart: EChartsType|undefined=$state(undefined);
+    let onclick: (event: CustomEvent<ECMouseEvent>) => void;
+    let myChart: EChartsType | undefined = $state(undefined);
 
-    const predictionSelection: { activeTimestamp: number | null } = { activeTimestamp: null };
+    const predictionSelection: { activeTimestamp: number | null } = {
+        activeTimestamp: null,
+    };
 
     const currentTimestamp = $derived($activePredictionComparison?.timestamp);
-    const allStepTimestamps = $derived($steps.map(s => s.currentTime).sort((a, b) => a - b));
-    const currentIndex = $derived(currentTimestamp !== undefined ? allStepTimestamps.indexOf(currentTimestamp) : -1);
-    
+    const allStepTimestamps = $derived(
+        $steps.map((s) => s.currentTime).sort((a, b) => a - b),
+    );
+    const currentIndex = $derived(
+        currentTimestamp !== undefined
+            ? allStepTimestamps.indexOf(currentTimestamp)
+            : -1,
+    );
+
     const isFirst = $derived(currentIndex <= 0);
-    const isLast = $derived(currentIndex === -1 || currentIndex >= allStepTimestamps.length - 1);
+    const isLast = $derived(
+        currentIndex === -1 || currentIndex >= allStepTimestamps.length - 1,
+    );
 
-    function navigatePrediction(direction: 'next' | 'prev') {
-      if (!myChart || !$activePredictionComparison) return;
-      
-      let nextIndex = currentIndex;
-      if (direction === 'next') {
-        if (isLast) return;
-        nextIndex = currentIndex + 1;
-      } else {
-        if (isFirst) return;
-        nextIndex = currentIndex - 1;
-      }
+    function navigatePrediction(direction: "next" | "prev") {
+        if (!myChart || !$activePredictionComparison) return;
 
-      if (nextIndex >= 0 && nextIndex < allStepTimestamps.length) {
-        const nextTimestamp = allStepTimestamps[nextIndex];
-        predictionSelection.activeTimestamp = nextTimestamp;
-        syncPredictionSelectionOverlay(myChart as any, predictionSelection, results.get());
-      }
+        let nextIndex = currentIndex;
+        if (direction === "next") {
+            if (isLast) return;
+            nextIndex = currentIndex + 1;
+        } else {
+            if (isFirst) return;
+            nextIndex = currentIndex - 1;
+        }
+
+        if (nextIndex >= 0 && nextIndex < allStepTimestamps.length) {
+            const nextTimestamp = allStepTimestamps[nextIndex];
+            predictionSelection.activeTimestamp = nextTimestamp;
+            syncPredictionSelectionOverlay(
+                myChart as any,
+                predictionSelection,
+                results.get(),
+            );
+        }
     }
 
-    let showDataEditor= nano.computed([overriddenStep],
-    (overriddenStep)=>overriddenStep !== undefined);
-    let replayFidelity = nano.computed([replayValidationSummary], (report) => report?.fidelity);
-    let replayRuntime = nano.computed([replayValidationSummary], (report) => (report as any)?.runtime);
-    let validationSummary = nano.computed([replayValidationSummary], (report) => report?.summary);
-    let validationWarnings = nano.computed([replayValidationSummary], (report) => report?.summary.warnings ?? []);
-    let validationSections = nano.computed([replayValidationSummary], (report) => (report as any)?.sections as ValidationSections | undefined);
-    let missingEventClasses = nano.computed([replayValidationSummary], (report) => report?.missingEventClasses ?? []);
+    let showDataEditor = nano.computed(
+        [overriddenStep],
+        (overriddenStep) => overriddenStep !== undefined,
+    );
 
     const MMOL_FACTOR = 18.018;
 
     function mgToMmol(mg: number): number {
-      return Math.round((mg / MMOL_FACTOR) * 10) / 10;
+        return Math.round((mg / MMOL_FACTOR) * 10) / 10;
     }
 
     function mmolToMg(mmol: number): number {
-      return Math.round(mmol * MMOL_FACTOR);
+        return Math.round(mmol * MMOL_FACTOR);
     }
 
     function computeBgAutoMaxMmol(res: typeof $results): number {
-      let m = 0;
-      for (const r of res) {
-        m = Math.max(m, r.og.bg ?? 0, r.og.eventualBG ?? 0, r.emulated?.bg ?? 0, r.emulated?.eventualBG ?? 0, r.derived?.emulatedBg ?? 0);
-      }
-      const autoMg = Math.ceil(m * 1.3 / 10) * 10 || 400;
-      // Clamp to slider range [8, 25] mmol/L
-      return Math.min(25, Math.max(8, mgToMmol(autoMg)));
+        let m = 0;
+        for (const r of res) {
+            m = Math.max(
+                m,
+                r.og.bg ?? 0,
+                r.og.eventualBG ?? 0,
+                r.emulated?.bg ?? 0,
+                r.emulated?.eventualBG ?? 0,
+                r.derived?.emulatedBg ?? 0,
+            );
+        }
+        const autoMg = Math.ceil((m * 1.3) / 10) * 10 || 400;
+        // Clamp to slider range [8, 25] mmol/L
+        return Math.min(25, Math.max(8, mgToMmol(autoMg)));
     }
 
     function formatMaybeNumber(value: number | undefined, digits: number) {
-      return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '--';
+        return typeof value === "number" && Number.isFinite(value)
+            ? value.toFixed(digits)
+            : "--";
     }
 
-    function formatSignedMaybeNumber(value: number | undefined, digits: number) {
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return '--';
-      }
+    function formatSignedMaybeNumber(
+        value: number | undefined,
+        digits: number,
+    ) {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+            return "--";
+        }
 
-      return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
+        return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
     }
 
     const bgAutoMaxMmol = $derived(computeBgAutoMaxMmol($results));
@@ -107,287 +125,344 @@
     let bgRangeAuto: boolean = $state(true);
 
     $effect(() => {
-      // When auto max changes (new data loaded), keep slider value in sync
-      bgRangeSlider = bgAutoMaxMmol;
+        // When auto max changes (new data loaded), keep slider value in sync
+        bgRangeSlider = bgAutoMaxMmol;
     });
 
     function onBgRangeInput(e: Event) {
-      const mmol = Number((e.target as HTMLInputElement).value);
-      bgRangeSlider = mmol;
-      bgRangeAuto = false;
-      bgDisplayMax.set(mmolToMg(mmol));
+        const mmol = Number((e.target as HTMLInputElement).value);
+        bgRangeSlider = mmol;
+        bgRangeAuto = false;
+        bgDisplayMax.set(mmolToMg(mmol));
     }
 
     function resetBgRange() {
-      bgRangeAuto = true;
-      bgDisplayMax.set(null);
-      bgRangeSlider = bgAutoMaxMmol;
+        bgRangeAuto = true;
+        bgDisplayMax.set(null);
+        bgRangeSlider = bgAutoMaxMmol;
     }
 
-    function runtimeReasonCodes(report: any): string {
-      if (!report || report.runtime?.mode !== 'validation_only_unsupported') {
-        return '';
-      }
-
-      return report.runtime.unsupportedReasons.map((reason: any) => reason.code).join(', ');
-    }
-
-    function formatSectionTitle(key: string): string {
-      if (key === 'runtimeUnsupported') return 'Unsupported replay';
-      if (key === 'runtimeNotes') return 'Replay support notes';
-      if (key === 'importFidelity') return 'Import coverage';
-      if (key === 'originalParity') return 'Original parity';
-      if (key === 'emulatedDivergence') return 'Emulated divergence';
-      return key;
-    }
-
-    function parityLabel(summary: any): string {
-      if (!summary) return 'unknown';
-      if (summary.parityStatus === 'runtime_unsupported') return 'runtime unsupported';
-      if (summary.parityStatus === 'no_logged_results') return 'no logged results';
-      if (summary.parityStatus === 'exact_parity') return 'exact parity';
-      return 'drift detected';
-    }
-
-    function emulationLabel(summary: any): string {
-      if (!summary) return 'unknown';
-      if (summary.emulationStatus === 'not_run') return 'not run';
-      if (summary.emulationStatus === 'aligned_with_original') return 'aligned with original';
-      return 'diverged from original';
-    }
-
-    function validationSectionEntries(sections: ValidationSections | undefined): [string, ValidationWarning[]][] {
-      if (!sections) {
-        return [];
-      }
-
-      return Object.entries(sections) as [string, ValidationWarning[]][];
-    }
-  
     function downloadLog() {
-      if (!$originalLogContent) return;
-      const blob = new Blob([$originalLogContent], { type: 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'concatenated_analysis.log';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+        if (!$originalLogContent) return;
+        const blob = new Blob([$originalLogContent], { type: "text/plain" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "concatenated_analysis.log";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
     }
-  </script>
+</script>
 
-  
-  <div class="w-full h-full min-h-[90vh] flex flex-col xl:flex-row gap-4">
+<div class="w-full h-full min-h-[90vh] flex flex-col xl:flex-row gap-4">
     <div class="flex-1 xl:w-3/4 flex flex-col gap-4">
-      <div class="flex items-center gap-3 px-1">
-        <label class="text-xs font-medium text-slate-600 shrink-0" for="bg-range-slider">
-          BG range: {bgRangeAuto ? 'auto' : bgRangeSlider + ' mmol/L'}
-        </label>
-        <input
-          id="bg-range-slider"
-          type="range"
-          min={8}
-          max={25}
-          step={0.1}
-          value={bgRangeSlider}
-          oninput={onBgRangeInput}
-          class="flex-1 accent-green-600"
-        />
-        <button
-          class="text-xs px-2 py-0.5 rounded border border-slate-300 bg-slate-100 hover:bg-slate-200 shrink-0 {bgRangeAuto ? 'opacity-40 cursor-default' : ''}"
-          onclick={resetBgRange}
-          disabled={bgRangeAuto}
-        >auto</button>
-        <button
-          class="text-xs px-2 py-0.5 rounded border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 shrink-0 {!$originalLogContent ? 'opacity-40 cursor-default' : ''}"
-          onclick={downloadLog}
-          disabled={!$originalLogContent}
-        >Download Log</button>
-      </div>
-      <div class="flex-1 min-h-[60vh] bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative">
-        <Chart 
-          bind:chart={myChart}  
-          init={(element,theme,initOptions)=>{
-            const inited=init(element,theme);
-            //TODO: fix this
-            //@ts-ignore
-        myChart=inited;
-        let opts=main_chart({ results: results.get(), bolusData: bolusData.get(), chart: inited as any, is_mg_dl: is_mg_dl.get() });
-        chartOptions=opts.options;
-        onclick= (event: any) => {
-          opts.onclick(event);
-          // Sync predictionSelection state for navigation buttons
-          if (activePredictionComparison.get()) {
-            predictionSelection.activeTimestamp = activePredictionComparison.get()!.timestamp;
-          } else {
-            predictionSelection.activeTimestamp = null;
-          }
-        };
-        inited.setOption(opts.options);
-        return inited;
+        <ReplayStatusCard />
 
-            }
-          }
-          options={chartOptions}
-          on:click={(event) => onclick( event)}
-          on:mousedown={(event) => console.log("mousedown:", event)}
-        />
-      </div>
-
-      <div class="min-h-[35vh] bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <Chart
-          init={(element) => {
-            const inited = init(element);
-            autoISFChartOptions = autoisf_chart(inited as any);
-            inited.setOption(autoISFChartOptions);
-            return inited;
-          }}
-          options={autoISFChartOptions}
-        />
-      </div>
-
-      {#if $activePredictionComparison}
-        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-4">
-          <div class="flex items-center justify-between border-b pb-2">
-            <div class="flex items-center gap-4">
-              <h3 class="font-bold text-lg">Prediction Details for {new Date($activePredictionComparison.timestamp).toLocaleTimeString()}</h3>
-              <div class="flex gap-1">
-                <button 
-                  class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
-                  onclick={() => navigatePrediction('prev')}
-                  disabled={isFirst}
-                >
-                  ← Prev
-                </button>
-                <button 
-                  class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
-                  onclick={() => navigatePrediction('next')}
-                  disabled={isLast}
-                >
-                  Next →
-                </button>
-              </div>
-            </div>
-            <button class="text-slate-400 hover:text-slate-600" onclick={() => {
-              activePredictionComparison.set(undefined);
-              if (myChart) {
-                predictionSelection.activeTimestamp = null;
-                syncPredictionSelectionOverlay(myChart as any, predictionSelection, results.get());
-              }
-            }}>✕</button>
-          </div>
-          
-          <div class="grid md:grid-cols-2 gap-6">
-            {#each [$activePredictionComparison.original, $activePredictionComparison.emulated] as branch}
-              {#if branch.branch}
-                <div class="space-y-4">
-                  <div class="flex items-center justify-between">
-                    <h4 class="font-semibold uppercase text-sm tracking-wider {branch.mode === 'original' ? 'text-blue-600' : 'text-teal-600'}">
-                      {branch.mode} Branch
-                    </h4>
-                  </div>
-                  
-                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">BG</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.bg, 1)} <span class="text-[10px]">{branch.isMgDl ? 'mg/dL' : 'mmol'}</span></div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">IOB</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.iob, 2)} <span class="text-[10px]">U</span></div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Delta</div>
-                      <div class="text-sm font-mono {typeof branch.delta === 'number' && branch.delta >= 0 ? 'text-green-600' : 'text-red-600'}">
-                        {formatSignedMaybeNumber(branch.delta, 1)}
-                      </div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Eventual</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.eventualBG, 1)}</div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Short Δ</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.shortDelta, 1)}</div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Long Δ</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.longDelta, 1)}</div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Activity</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.activity, 4)}</div>
-                    </div>
-                    <div class="bg-slate-50 p-2 rounded border border-slate-100">
-                      <div class="text-[10px] uppercase text-slate-500 font-bold">Target</div>
-                      <div class="text-sm font-mono">{formatMaybeNumber(branch.targetBG, 1)}</div>
-                    </div>
-                  </div>
-
-                  {#if branch.autoISFMessage}
-                    <div class="text-xs font-mono bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap">
-                      {branch.autoISFMessage}
-                    </div>
-                  {/if}
-                  <div class="text-sm text-slate-700 bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap leading-relaxed">
-                    {branch.reason || 'No reason text available'}
-                  </div>
-                </div>
-              {/if}
-            {/each}
-          </div>
+        <div class="flex items-center gap-3 px-1">
+            <label
+                class="text-xs font-medium text-slate-600 shrink-0"
+                for="bg-range-slider"
+            >
+                BG range: {bgRangeAuto ? "auto" : bgRangeSlider + " mmol/L"}
+            </label>
+            <input
+                id="bg-range-slider"
+                type="range"
+                min={8}
+                max={25}
+                step={0.1}
+                value={bgRangeSlider}
+                oninput={onBgRangeInput}
+                class="flex-1 accent-green-600"
+            />
+            <button
+                class="text-xs px-2 py-0.5 rounded border border-slate-300 bg-slate-100 hover:bg-slate-200 shrink-0 {bgRangeAuto
+                    ? 'opacity-40 cursor-default'
+                    : ''}"
+                onclick={resetBgRange}
+                disabled={bgRangeAuto}>auto</button
+            >
+            <button
+                class="text-xs px-2 py-0.5 rounded border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 shrink-0 {!$originalLogContent
+                    ? 'opacity-40 cursor-default'
+                    : ''}"
+                onclick={downloadLog}
+                disabled={!$originalLogContent}>Download Log</button
+            >
         </div>
-      {/if}
+        <div
+            class="flex-1 min-h-[60vh] bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden relative"
+        >
+            <Chart
+                bind:chart={myChart}
+                init={(element, theme) => {
+                    const inited = init(element, theme);
+                    //TODO: fix this
+                    //@ts-ignore
+                    myChart = inited;
+                    let opts = main_chart({
+                        results: results.get(),
+                        bolusData: bolusData.get(),
+                        chart: inited as any,
+                        is_mg_dl: is_mg_dl.get(),
+                    });
+                    chartOptions = opts.options;
+                    onclick = (event: any) => {
+                        opts.onclick(event);
+                        // Sync predictionSelection state for navigation buttons
+                        if (activePredictionComparison.get()) {
+                            predictionSelection.activeTimestamp =
+                                activePredictionComparison.get()!.timestamp;
+                        } else {
+                            predictionSelection.activeTimestamp = null;
+                        }
+                    };
+                    inited.setOption(opts.options);
+                    return inited;
+                }}
+                options={chartOptions}
+                on:click={(event) => onclick(event)}
+                on:mousedown={(event) => console.log("mousedown:", event)}
+            />
+        </div>
+
+        <div
+            class="min-h-[35vh] bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden"
+        >
+            <Chart
+                init={(element) => {
+                    const inited = init(element);
+                    autoISFChartOptions = autoisf_chart(inited as any);
+                    inited.setOption(autoISFChartOptions);
+                    return inited;
+                }}
+                options={autoISFChartOptions}
+            />
+        </div>
+
+        {#if $activePredictionComparison}
+            <div
+                class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-4"
+            >
+                <div class="flex items-center justify-between border-b pb-2">
+                    <div class="flex items-center gap-4">
+                        <h3 class="font-bold text-lg">
+                            Prediction Details for {new Date(
+                                $activePredictionComparison.timestamp,
+                            ).toLocaleTimeString()}
+                        </h3>
+                        <div class="flex gap-1">
+                            <button
+                                class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
+                                onclick={() => navigatePrediction("prev")}
+                                disabled={isFirst}
+                            >
+                                ← Prev
+                            </button>
+                            <button
+                                class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded border border-slate-300 disabled:opacity-50"
+                                onclick={() => navigatePrediction("next")}
+                                disabled={isLast}
+                            >
+                                Next →
+                            </button>
+                        </div>
+                    </div>
+                    <button
+                        class="text-slate-400 hover:text-slate-600"
+                        onclick={() => {
+                            activePredictionComparison.set(undefined);
+                            if (myChart) {
+                                predictionSelection.activeTimestamp = null;
+                                syncPredictionSelectionOverlay(
+                                    myChart as any,
+                                    predictionSelection,
+                                    results.get(),
+                                );
+                            }
+                        }}>✕</button
+                    >
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-6">
+                    {#each [$activePredictionComparison.original, $activePredictionComparison.emulated] as branch}
+                        {#if branch.branch}
+                            <div class="space-y-4">
+                                <div class="flex items-center justify-between">
+                                    <h4
+                                        class="font-semibold uppercase text-sm tracking-wider {branch.mode ===
+                                        'original'
+                                            ? 'text-blue-600'
+                                            : 'text-teal-600'}"
+                                    >
+                                        {branch.mode} Branch
+                                    </h4>
+                                </div>
+
+                                <div
+                                    class="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                                >
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            BG
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(branch.bg, 1)}
+                                            <span class="text-[10px]"
+                                                >{branch.isMgDl
+                                                    ? "mg/dL"
+                                                    : "mmol"}</span
+                                            >
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            IOB
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(branch.iob, 2)}
+                                            <span class="text-[10px]">U</span>
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Delta
+                                        </div>
+                                        <div
+                                            class="text-sm font-mono {typeof branch.delta ===
+                                                'number' && branch.delta >= 0
+                                                ? 'text-green-600'
+                                                : 'text-red-600'}"
+                                        >
+                                            {formatSignedMaybeNumber(
+                                                branch.delta,
+                                                1,
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Eventual
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(
+                                                branch.eventualBG,
+                                                1,
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Short Δ
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(
+                                                branch.shortDelta,
+                                                1,
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Long Δ
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(
+                                                branch.longDelta,
+                                                1,
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Activity
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(
+                                                branch.activity,
+                                                4,
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div
+                                        class="bg-slate-50 p-2 rounded border border-slate-100"
+                                    >
+                                        <div
+                                            class="text-[10px] uppercase text-slate-500 font-bold"
+                                        >
+                                            Target
+                                        </div>
+                                        <div class="text-sm font-mono">
+                                            {formatMaybeNumber(
+                                                branch.targetBG,
+                                                1,
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {#if branch.autoISFMessage}
+                                    <div
+                                        class="text-xs font-mono bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap"
+                                    >
+                                        {branch.autoISFMessage}
+                                    </div>
+                                {/if}
+                                <div
+                                    class="text-sm text-slate-700 bg-slate-50 p-2 rounded border border-slate-100 whitespace-pre-wrap leading-relaxed"
+                                >
+                                    {branch.reason ||
+                                        "No reason text available"}
+                                </div>
+                            </div>
+                        {/if}
+                    {/each}
+                </div>
+            </div>
+        {/if}
     </div>
 
     {#if $showDataEditor && $overriddenStep}
-      <div class="w-full xl:w-[400px] xl:shrink-0 bg-white rounded-xl shadow-sm border border-slate-200 p-4 overflow-y-auto max-h-[90vh]">
-        {#if $replayFidelity}
-          <div class="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-            <div class="font-semibold text-slate-900">Replay runtime: {$replayRuntime?.mode ?? 'unknown'}</div>
-            <div class="mt-1 text-slate-600">Replay fidelity: {$replayFidelity.level}</div>
-            {#if $replayFidelity.reasons.length > 0}
-              <div class="mt-1">{$replayFidelity.reasons.join('; ')}</div>
-            {/if}
-            {#if $replayRuntime?.mode === 'validation_only_unsupported'}
-              <div class="mt-2 text-xs text-amber-800">Unsupported reasons: {runtimeReasonCodes($replayValidationSummary)}</div>
-            {/if}
-            {#if $validationSummary}
-              <div class="mt-3 grid gap-1 text-xs text-slate-600">
-                <div>Original replay within tolerance: {$validationSummary.originalWithinToleranceCount}/{$validationSummary.loggedFrameCount}</div>
-                <div>Original parity: {parityLabel($validationSummary)}</div>
-                <div>Mean eventual BG drift: {$validationSummary.meanAbsEventualBgDelta.toFixed(2)}</div>
-                <div>Max eventual BG drift: {$validationSummary.maxAbsEventualBgDelta.toFixed(2)}</div>
-                <div>Emulation: {emulationLabel($validationSummary)} ({$validationSummary.emulatedDivergenceFrameCount} divergent frames)</div>
-                {#if $missingEventClasses.length > 0}
-                  <div>Missing event classes: {$missingEventClasses.join(', ')}</div>
-                {/if}
-              </div>
-            {/if}
-            {#if $validationSections}
-              <div class="mt-3 space-y-2 text-xs text-amber-800">
-                {#each validationSectionEntries($validationSections) as [sectionKey, sectionWarnings]}
-                  {#if sectionWarnings.length > 0}
-                    <div>
-                      <div class="mb-1 font-semibold uppercase tracking-wide text-slate-500">{formatSectionTitle(sectionKey)}</div>
-                      <div class="space-y-1">
-                        {#each sectionWarnings as warning}
-                          <div class="rounded-md border border-amber-200 bg-amber-50 px-2 py-1">{warning.message}</div>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/if}
-        <DataEditor profile={($overriddenStep).profile} onDataSaved={(profile)=>{
-          console.log("altered profile saved",profile);
-          profileOverrideConfig.set(profile);
-        }} />
-      </div>
+        <div
+            class="w-full xl:w-[400px] xl:shrink-0 bg-white rounded-xl shadow-sm border border-slate-200 p-4 overflow-y-auto max-h-[90vh]"
+        >
+            <DataEditor
+                profile={$overriddenStep.profile}
+                onDataSaved={(profile) => {
+                    console.log("altered profile saved", profile);
+                    profileOverrideConfig.set(profile);
+                }}
+            />
+        </div>
     {/if}
-  </div>
+</div>
