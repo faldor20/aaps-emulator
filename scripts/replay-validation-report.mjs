@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import { readdir } from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import process from 'node:process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +30,7 @@ const VALIDATION_SECTION_ORDER = [
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+const USAGE = 'Usage: node scripts/replay-validation-report.mjs [--json] [--override-start <ms|iso> --override-profile <json>] <fixture-path>';
 
 async function resolveViteNodePath() {
     const pnpmDir = join(REPO_ROOT, 'node_modules', '.pnpm');
@@ -88,7 +88,7 @@ function parseArgs(argv) {
     }
 
     if (!fixturePath) {
-        throw new Error('Usage: node scripts/replay-validation-report.mjs [--json] [--override-start <ms|iso> --override-profile <json>] <fixture.jsonl>');
+        throw new Error(USAGE);
     }
 
     if ((overrideStart && !overrideProfile) || (!overrideStart && overrideProfile)) {
@@ -321,16 +321,38 @@ async function runWorker(fixturePath, json, overrideStart, overrideProfile) {
     });
 }
 
+async function assertFixturePathExists(fixturePath) {
+    let fixtureStat;
+
+    try {
+        fixtureStat = await stat(fixturePath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            throw new Error(`Fixture path does not exist: ${fixturePath}`);
+        }
+        throw error;
+    }
+
+    if (!fixtureStat.isFile() && !fixtureStat.isDirectory()) {
+        throw new Error(`Fixture path must be a file or directory: ${fixturePath}`);
+    }
+}
+
 async function main() {
     const { fixturePath, json, overrideStart, overrideProfile } = parseArgs(process.argv.slice(2));
-    await readFile(fixturePath, 'utf8');
-    const output = await runWorker(resolve(fixturePath), json, overrideStart, overrideProfile);
+    const resolvedFixturePath = resolve(fixturePath);
+
+    // Validate the entry path before spawning the worker so missing-path errors
+    // stay short and obvious instead of being wrapped in vite-node noise.
+    await assertFixturePathExists(resolvedFixturePath);
+
+    const output = await runWorker(resolvedFixturePath, json, overrideStart, overrideProfile);
     const report = JSON.parse(output);
 
     if (json) {
-        console.log(JSON.stringify(toJsonReport(report, resolve(fixturePath)), null, 2));
+        console.log(JSON.stringify(toJsonReport(report, resolvedFixturePath), null, 2));
     } else {
-        printTextReport(report, resolve(fixturePath));
+        printTextReport(report, resolvedFixturePath);
     }
 }
 

@@ -29,17 +29,31 @@ const REPORT_RUNTIME = 'node';
  * A built-in process spawn keeps the regression portable across Bun and Vitest
  * without depending on package-manager-installed helpers in the outer checkout.
  */
-function runReportScript(args, fixturePath = LOG_PATH) {
-    const result = spawnSync(REPORT_RUNTIME, [SCRIPT_PATH, fixturePath, ...args], {
+function runReportScriptResult(args, fixturePath = LOG_PATH) {
+    return spawnSync(REPORT_RUNTIME, [SCRIPT_PATH, fixturePath, ...args], {
         cwd: process.cwd(),
         encoding: 'utf8',
     });
+}
+
+function runReportScript(args, fixturePath = LOG_PATH) {
+    const result = runReportScriptResult(args, fixturePath);
 
     if (result.status !== 0) {
         throw new Error(result.stderr || `report script exited with status ${result.status}`);
     }
 
     return result.stdout;
+}
+
+function runReportScriptFailure(args, fixturePath) {
+    const result = runReportScriptResult(args, fixturePath);
+
+    if (result.status === 0) {
+        throw new Error(`expected report script to fail for ${fixturePath}`);
+    }
+
+    return result.stderr || result.stdout || `report script exited with status ${result.status}`;
 }
 
 /**
@@ -93,6 +107,20 @@ function buildCounterfactualStopFixtureText() {
     ].map((line) => JSON.stringify(line)).join('\n');
 }
 
+/**
+ * Split a real log into two dated files so the CLI exercises the same directory
+ * path operators use locally instead of a synthetic inline import string.
+ */
+function splitFixtureTextIntoDatedFiles(content) {
+    const lines = content.trim().split('\n');
+    const pivot = Math.ceil(lines.length / 2);
+
+    return {
+        '2026-03-16.00.analysis.log': `${lines.slice(0, pivot).join('\n')}\n`,
+        '2026-03-16.01.analysis.log': `${lines.slice(pivot).join('\n')}\n`,
+    };
+}
+
 function withFixtureFile(content, callback) {
     const tempDir = mkdtempSync(join(tmpdir(), 'replay-validation-report-'));
     const fixturePath = join(tempDir, 'fixture.jsonl');
@@ -103,6 +131,33 @@ function withFixtureFile(content, callback) {
     } finally {
         rmSync(tempDir, { recursive: true, force: true });
     }
+}
+
+function withFixtureDirectory(files, callback) {
+    const tempDir = mkdtempSync(join(tmpdir(), 'replay-validation-report-dir-'));
+
+    try {
+        for (const [name, content] of Object.entries(files)) {
+            writeFileSync(join(tempDir, name), content);
+        }
+        return callback(tempDir);
+    } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+    }
+}
+
+function pickComparableReportShape(report) {
+    return {
+        runtimeMode: report.runtime.mode,
+        parityStatus: report.summary.parityStatus,
+        emulationStatus: report.summary.emulationStatus,
+        loggedFrameCount: report.summary.loggedFrameCount,
+        firstOriginalDriftTime: report.summary.firstOriginalDriftTime,
+        firstEmulatedDivergenceTime: report.summary.firstEmulatedDivergenceTime,
+        warningSectionCounts: report.summary.warningSectionCounts,
+        sections: report.sections,
+        frames: report.frames,
+    };
 }
 
 describe('replay-validation-report script', () => {
@@ -159,6 +214,43 @@ describe('replay-validation-report script', () => {
             expect(textReport).toContain('counterfactual stop:');
             expect(textReport).toContain('stop reason: Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.');
             expect(textReport).toContain('emulated stopped (Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.)');
+        });
+    });
+
+    it('accepts ordered directory fixtures and keeps file-path report parity', () => {
+        const datedFiles = splitFixtureTextIntoDatedFiles(readFileSync(LOG_PATH, 'utf8'));
+
+        withFixtureDirectory({
+            ...datedFiles,
+            'fixture.json': JSON.stringify({ id: 'directory-smoke' }, null, 2),
+        }, (fixturePath) => {
+            const fileReport = parseJsonFromCli(runReportScript(['--json'], LOG_PATH));
+            const directoryReport = parseJsonFromCli(runReportScript(['--json'], fixturePath));
+
+            expect(directoryReport.fixturePath).toBe(fixturePath);
+            expect(pickComparableReportShape(directoryReport)).toEqual(pickComparableReportShape(fileReport));
+        });
+    });
+
+    it('fails loudly on empty directory fixtures', () => {
+        withFixtureDirectory({
+            'fixture.json': JSON.stringify({ id: 'empty-directory' }, null, 2),
+        }, (fixturePath) => {
+            const stderr = runReportScriptFailure(['--json'], fixturePath);
+
+            expect(stderr).toContain('does not contain any .log or .jsonl files');
+        });
+    });
+
+    it('fails loudly on mixed unsupported directory fixtures', () => {
+        withFixtureDirectory({
+            '2026-03-16.00.analysis.log': readFileSync(LOG_PATH, 'utf8').split('\n').slice(0, 1).join('\n'),
+            'notes.txt': 'not an analysis log',
+        }, (fixturePath) => {
+            const stderr = runReportScriptFailure(['--json'], fixturePath);
+
+            expect(stderr).toContain('contains unsupported entries');
+            expect(stderr).toContain('notes.txt');
         });
     });
 

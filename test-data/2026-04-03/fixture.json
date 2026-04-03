@@ -1,0 +1,22 @@
+{
+  "id": "2026-04-03",
+  "description": "High-trust dated directory fixture derived from analysis-v3.log for path-based simulation-pipeline regression coverage.",
+  "inputPath": ".",
+  "files": [
+    "2026-03-16.00.analysis.log",
+    "2026-03-16.01.analysis.log"
+  ],
+  "comparisonSourcePath": "../analysis-v3.log",
+  "overrideStartTime": 1773702288068,
+  "overrideProfile": {
+    "sens": 38
+  },
+  "expected": {
+    "runtimeMode": "exact_replay_supported",
+    "parityStatus": "drift_detected",
+    "emulationStatus": "diverged_from_original",
+    "firstOriginalDriftTime": 1773702288068,
+    "firstEmulatedDivergenceTime": 1773702589010,
+    "emulatedDivergenceFrameCount": 9
+  }
+}
