@@ -10,8 +10,8 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "test": "vitest run",
-    "perf:replay": "node ./scripts/replay-perf-report.mjs measure",
-    "perf:replay:check": "node ./scripts/replay-perf-report.mjs check"
+    "perf:replay": "ROOT=${INIT_CWD:-$(pwd -P)} && node \"$ROOT/scripts/replay-perf-report.mjs\" measure",
+    "perf:replay:check": "ROOT=${INIT_CWD:-$(pwd -P)} && node \"$ROOT/scripts/replay-perf-report.mjs\" check --baseline \"$ROOT/test-data/replay-perf-baseline.json\""
   },
   "packageManager": "pnpm@9.12.1",
   "devDependencies": {

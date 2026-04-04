@@ -130,8 +130,14 @@ export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, res
             throw new Error(`Original validation count drifted at frame ${index}: expected ${index + 1}, got ${diagnostics.originalState.validationCount}`);
         }
 
-        if (diagnostics.originalState.glucoseSampleCount > index + 2) {
-            throw new Error(`Original glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.originalState.glucoseSampleCount}`);
+        // Real logs can apply several glucose events between adjacent determine-basal
+        // frames, so the honest bound is tied to applied glucose events plus the
+        // single seeded anchor rather than frame index alone.
+        const maxOriginalGlucoseSampleCount = diagnostics.originalState.glucoseEventApplicationCount + 1;
+        if (diagnostics.originalState.glucoseSampleCount > maxOriginalGlucoseSampleCount) {
+            throw new Error(
+                `Original glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.originalState.glucoseSampleCount}, expected <= ${maxOriginalGlucoseSampleCount}`,
+            );
         }
 
         if (parsedLog.replayRuntime.mode === 'exact_replay_supported' && diagnostics.originalState.treatmentStoreCount > maxOriginalHistoryCount) {
@@ -151,8 +157,11 @@ export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, res
             throw new Error(`Emulated validation count grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.validationCount}`);
         }
 
-        if (diagnostics.emulatedState.glucoseSampleCount > index + 2) {
-            throw new Error(`Emulated glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.glucoseSampleCount}`);
+        const maxEmulatedGlucoseSampleCount = diagnostics.emulatedState.glucoseEventApplicationCount + 1;
+        if (diagnostics.emulatedState.glucoseSampleCount > maxEmulatedGlucoseSampleCount) {
+            throw new Error(
+                `Emulated glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.glucoseSampleCount}, expected <= ${maxEmulatedGlucoseSampleCount}`,
+            );
         }
     }
 

@@ -3,17 +3,105 @@
   "fixtures": [
     {
       "id": "analysis-v3-real",
-      "description": "Current supported real schema-v3 export kept honest as a drifted baseline.",
+      "description": "Current independent supported real schema-v3 export kept honest as a drifted baseline.",
       "fixturePath": "analysis-v3.log",
       "provenance": {
         "kind": "real",
-        "label": "Current real supported v3 fixture"
+        "label": "Current independent supported v3 fixture",
+        "countsTowardIndependentRealCoverage": true
       },
       "expected": {
         "runtimeMode": "exact_replay_supported",
         "parityStatus": "drift_detected",
         "emulationStatus": "not_run",
         "gradeBand": "out_of_band"
+      }
+    },
+    {
+      "id": "2026-04-03-shared-source-path",
+      "description": "Dated directory split kept as a shared-source path proof instead of a second independent real log.",
+      "fixturePath": "2026-04-03",
+      "provenance": {
+        "kind": "shared_source",
+        "label": "Shared-source dated directory path proof derived from analysis-v3.log",
+        "sharedSourcePath": "analysis-v3.log",
+        "countsTowardIndependentRealCoverage": false
+      },
+      "expected": {
+        "runtimeMode": "exact_replay_supported",
+        "parityStatus": "drift_detected",
+        "emulationStatus": "diverged_from_original",
+        "gradeBand": "out_of_band"
+      },
+      "overrideStartTime": 1773702288068,
+      "overrideProfile": {
+        "sens": 38
+      }
+    },
+    {
+      "id": "analysis-v2-legacy",
+      "description": "Legacy schema-v2 export kept visible as a validation-only unsupported negative.",
+      "fixturePath": "analysis.log",
+      "provenance": {
+        "kind": "unsupported",
+        "label": "Legacy schema-v2 unsupported negative",
+        "unsupportedReason": "schema_v2_legacy",
+        "countsTowardIndependentRealCoverage": false
+      },
+      "expected": {
+        "runtimeMode": "validation_only_unsupported",
+        "parityStatus": "runtime_unsupported",
+        "emulationStatus": "not_run",
+        "gradeBand": "runtime_unsupported"
+      }
+    },
+    {
+      "id": "analysis-v2-legacy-2",
+      "description": "Second legacy schema-v2 export kept visible as a validation-only unsupported negative.",
+      "fixturePath": "analysis-2.log",
+      "provenance": {
+        "kind": "unsupported",
+        "label": "Second legacy schema-v2 unsupported negative",
+        "unsupportedReason": "schema_v2_legacy",
+        "countsTowardIndependentRealCoverage": false
+      },
+      "expected": {
+        "runtimeMode": "validation_only_unsupported",
+        "parityStatus": "runtime_unsupported",
+        "emulationStatus": "not_run",
+        "gradeBand": "runtime_unsupported"
+      }
+    },
+    {
+      "id": "schema-v3-temp-basal-exact",
+      "description": "Exact-capable synthetic schema-v3 temp basal fixture used to keep the exact grade path honest.",
+      "fixturePath": "../src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl",
+      "provenance": {
+        "kind": "synthetic",
+        "label": "Synthetic exact-capable temp basal fixture",
+        "countsTowardIndependentRealCoverage": false
+      },
+      "expected": {
+        "runtimeMode": "exact_replay_supported",
+        "parityStatus": "exact_parity",
+        "emulationStatus": "not_run",
+        "gradeBand": "exact"
+      }
+    },
+    {
+      "id": "schema-v3-partial-seed-validation-only",
+      "description": "Validation-only synthetic partial-seed fixture kept explicit in the corpus contract.",
+      "fixturePath": "../src/lib/fixtures/analysis-log.schema-v3.partial-seed.jsonl",
+      "provenance": {
+        "kind": "synthetic",
+        "label": "Synthetic validation-only partial-seed fixture",
+        "countsTowardIndependentRealCoverage": false
+      },
+      "expected": {
+        "runtimeMode": "validation_only_unsupported",
+        "parityStatus": "runtime_unsupported",
+        "emulationStatus": "not_run",
+        "gradeBand": "runtime_unsupported"
       }
     }
   ]

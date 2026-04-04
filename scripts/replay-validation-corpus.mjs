@@ -31,7 +31,7 @@ const ALLOWED_GRADE_BANDS = new Set([
 ]);
 
 const ALLOWED_PROVENANCE_KINDS = new Set(['real', 'shared_source', 'synthetic', 'unsupported']);
-
+const PROVENANCE_KIND_ORDER = ['real', 'shared_source', 'synthetic', 'unsupported'];
 const USAGE = 'Usage: node scripts/replay-validation-corpus.mjs [--json] <corpus-config-path>';
 
 function isRecord(value) {
@@ -87,19 +87,7 @@ function readExpectedStatus(manifestPath, fixture, key) {
     return fixture.expected[key];
 }
 
-function validateFixture(manifestPath, fixture, index) {
-    if (!isRecord(fixture)) {
-        throw new Error(`Corpus fixture at index ${index} in ${manifestPath} must be a JSON object.`);
-    }
-
-    if (typeof fixture.id !== 'string' || fixture.id.length === 0) {
-        throw new Error(`Corpus fixture at index ${index} in ${manifestPath} must include a non-empty string id.`);
-    }
-
-    if (typeof fixture.fixturePath !== 'string' || fixture.fixturePath.length === 0) {
-        throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include a non-empty string fixturePath.`);
-    }
-
+function normalizeProvenance(manifestPath, fixture) {
     if (!isRecord(fixture.provenance)) {
         throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include a provenance object.`);
     }
@@ -114,8 +102,65 @@ function validateFixture(manifestPath, fixture, index) {
         throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include provenance.label as a non-empty string.`);
     }
 
-    if (!isRecord(fixture.expected)) {
-        throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include an expected object.`);
+    if (typeof fixture.provenance.countsTowardIndependentRealCoverage !== 'boolean') {
+        throw new Error(
+            `Corpus fixture ${fixture.id} in ${manifestPath} must include provenance.countsTowardIndependentRealCoverage as a boolean.`,
+        );
+    }
+
+    const normalized = {
+        kind: fixture.provenance.kind,
+        label: fixture.provenance.label,
+        countsTowardIndependentRealCoverage: fixture.provenance.countsTowardIndependentRealCoverage,
+        sharedSourcePath: fixture.provenance.sharedSourcePath,
+        unsupportedReason: fixture.provenance.unsupportedReason,
+    };
+
+    if (normalized.kind === 'real' && !normalized.countsTowardIndependentRealCoverage) {
+        throw new Error(
+            `Corpus fixture ${fixture.id} in ${manifestPath} marks provenance.kind real but countsTowardIndependentRealCoverage is false. `
+            + 'Use shared_source when the data is derived from another real fixture.',
+        );
+    }
+
+    if (normalized.kind === 'shared_source') {
+        if (normalized.countsTowardIndependentRealCoverage) {
+            throw new Error(
+                `Corpus fixture ${fixture.id} in ${manifestPath} must not count a shared_source fixture toward independent real coverage.`,
+            );
+        }
+
+        if (typeof normalized.sharedSourcePath !== 'string' || normalized.sharedSourcePath.length === 0) {
+            throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include provenance.sharedSourcePath for shared_source fixtures.`);
+        }
+    }
+
+    if ((normalized.kind === 'synthetic' || normalized.kind === 'unsupported') && normalized.countsTowardIndependentRealCoverage) {
+        throw new Error(
+            `Corpus fixture ${fixture.id} in ${manifestPath} cannot count ${normalized.kind} provenance toward independent real coverage.`,
+        );
+    }
+
+    if (normalized.kind === 'unsupported') {
+        if (typeof normalized.unsupportedReason !== 'string' || normalized.unsupportedReason.length === 0) {
+            throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include provenance.unsupportedReason for unsupported fixtures.`);
+        }
+    }
+
+    return normalized;
+}
+
+function validateFixture(manifestPath, fixture, index) {
+    if (!isRecord(fixture)) {
+        throw new Error(`Corpus fixture at index ${index} in ${manifestPath} must be a JSON object.`);
+    }
+
+    if (typeof fixture.id !== 'string' || fixture.id.length === 0) {
+        throw new Error(`Corpus fixture at index ${index} in ${manifestPath} must include a non-empty string id.`);
+    }
+
+    if (typeof fixture.fixturePath !== 'string' || fixture.fixturePath.length === 0) {
+        throw new Error(`Corpus fixture ${fixture.id} in ${manifestPath} must include a non-empty string fixturePath.`);
     }
 
     const expected = {
@@ -147,11 +192,24 @@ function validateFixture(manifestPath, fixture, index) {
         id: fixture.id,
         description: typeof fixture.description === 'string' ? fixture.description : undefined,
         fixturePath: fixture.fixturePath,
-        provenance: fixture.provenance,
+        provenance: normalizeProvenance(manifestPath, fixture),
         expected,
         overrideStartTime: fixture.overrideStartTime,
         overrideProfile: fixture.overrideProfile,
     };
+}
+
+async function validateFixturePaths(configDir, fixtures) {
+    for (const fixture of fixtures) {
+        await assertPathExists(resolve(configDir, fixture.fixturePath), `Fixture path for ${fixture.id}`);
+
+        if (fixture.provenance.kind === 'shared_source') {
+            await assertPathExists(
+                resolve(configDir, fixture.provenance.sharedSourcePath),
+                `Shared-source provenance path for ${fixture.id}`,
+            );
+        }
+    }
 }
 
 async function loadCorpusConfig(configPath) {
@@ -187,9 +245,12 @@ async function loadCorpusConfig(configPath) {
         return normalizedFixture;
     });
 
+    const configDir = dirname(resolvedConfigPath);
+    await validateFixturePaths(configDir, fixtures);
+
     return {
         configPath: resolvedConfigPath,
-        configDir: dirname(resolvedConfigPath),
+        configDir,
         fixtures,
     };
 }
@@ -333,14 +394,8 @@ function compareFixtureResult(fixture, actual) {
     ].filter(Boolean);
 }
 
-async function runFixture(corpusConfig, fixture) {
-    const resolvedFixturePath = resolve(corpusConfig.configDir, fixture.fixturePath);
-    await assertPathExists(resolvedFixturePath, `Fixture path for ${fixture.id}`);
-
-    const normalizedFixture = {
-        ...fixture,
-        resolvedFixturePath,
-    };
+async function runFixture(fixture) {
+    const normalizedFixture = fixture;
 
     let report;
     try {
@@ -367,6 +422,19 @@ async function runFixture(corpusConfig, fixture) {
     };
 }
 
+function summarizeByProvenance(fixtures) {
+    const countsByProvenanceKind = Object.fromEntries(PROVENANCE_KIND_ORDER.map((kind) => [kind, 0]));
+
+    for (const fixture of fixtures) {
+        countsByProvenanceKind[fixture.provenance.kind] += 1;
+    }
+
+    return {
+        countsByProvenanceKind,
+        independentRealFixtureCount: fixtures.filter((fixture) => fixture.provenance.countsTowardIndependentRealCoverage).length,
+    };
+}
+
 function printTextReport(corpusRun) {
     const lines = [
         'Replay Validation Corpus',
@@ -374,6 +442,8 @@ function printTextReport(corpusRun) {
         `Fixtures: ${corpusRun.summary.totalFixtures}`,
         `Passed: ${corpusRun.summary.passedFixtures}`,
         `Failed: ${corpusRun.summary.failedFixtures}`,
+        `Independent real fixtures: ${corpusRun.summary.independentRealFixtureCount}`,
+        `Provenance counts: ${PROVENANCE_KIND_ORDER.map((kind) => `${kind}=${corpusRun.summary.countsByProvenanceKind[kind]}`).join(', ')}`,
     ];
 
     for (const fixture of corpusRun.fixtures) {
@@ -383,6 +453,13 @@ function printTextReport(corpusRun) {
         );
         lines.push(`  path: ${fixture.fixturePath}`);
         lines.push(`  provenance: ${fixture.provenance.label}`);
+        lines.push(`  counts toward independent real coverage: ${fixture.provenance.countsTowardIndependentRealCoverage ? 'yes' : 'no'}`);
+        if (fixture.provenance.sharedSourcePath) {
+            lines.push(`  shared source: ${fixture.provenance.sharedSourcePath}`);
+        }
+        if (fixture.provenance.unsupportedReason) {
+            lines.push(`  unsupported reason: ${fixture.provenance.unsupportedReason}`);
+        }
         lines.push(
             `  status: runtime ${fixture.actual.runtimeMode}, parity ${fixture.actual.parityStatus}, emulation ${fixture.actual.emulationStatus}`,
         );
@@ -411,9 +488,13 @@ async function main() {
     const fixtures = [];
 
     for (const fixture of corpusConfig.fixtures) {
-        fixtures.push(await runFixture(corpusConfig, fixture));
+        fixtures.push(await runFixture({
+            ...fixture,
+            resolvedFixturePath: resolve(corpusConfig.configDir, fixture.fixturePath),
+        }));
     }
 
+    const provenanceSummary = summarizeByProvenance(fixtures);
     const corpusRun = {
         configPath: corpusConfig.configPath,
         reportScriptPath: REPORT_SCRIPT_PATH,
@@ -421,6 +502,7 @@ async function main() {
             totalFixtures: fixtures.length,
             passedFixtures: fixtures.filter((fixture) => fixture.passed).length,
             failedFixtures: fixtures.filter((fixture) => !fixture.passed).length,
+            ...provenanceSummary,
         },
         fixtures,
     };

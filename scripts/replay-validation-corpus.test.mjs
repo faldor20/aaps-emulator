@@ -9,6 +9,11 @@ const SCRIPT_PATH = resolve(fileURLToPath(import.meta.url), '../replay-validatio
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CORPUS_CONFIG_PATH = resolve(PROJECT_ROOT, 'test-data/replay-validation-corpus.json');
 const REAL_FIXTURE_PATH = resolve(PROJECT_ROOT, 'test-data/analysis-v3.log');
+const SHARED_SOURCE_FIXTURE_PATH = resolve(PROJECT_ROOT, 'test-data/2026-04-03');
+const LEGACY_FIXTURE_PATH = resolve(PROJECT_ROOT, 'test-data/analysis.log');
+const LEGACY_FIXTURE_2_PATH = resolve(PROJECT_ROOT, 'test-data/analysis-2.log');
+const TEMP_BASAL_FIXTURE_PATH = resolve(PROJECT_ROOT, 'src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl');
+const PARTIAL_SEED_FIXTURE_PATH = resolve(PROJECT_ROOT, 'src/lib/fixtures/analysis-log.schema-v3.partial-seed.jsonl');
 const REPORT_RUNTIME = 'node';
 
 function parseJsonFromCli(stdout) {
@@ -73,42 +78,235 @@ function withFakeReportScript(scriptSource, callback) {
     });
 }
 
+/**
+ * The seeded corpus now encodes the repo's actual truth surface: one
+ * independent real fixture, one shared-source path proof, two synthetic
+ * fixtures, and two legacy negatives.
+ */
 describe('replay-validation-corpus script', () => {
-    it('runs the seeded real baseline through the aggregate report contract', () => {
+    it('runs the curated corpus with explicit provenance categories', () => {
         const corpus = runCorpusJson(['--json', CORPUS_CONFIG_PATH]);
 
         expect(corpus.summary).toEqual({
-            totalFixtures: 1,
-            passedFixtures: 1,
+            totalFixtures: 6,
+            passedFixtures: 6,
             failedFixtures: 0,
+            countsByProvenanceKind: {
+                real: 1,
+                shared_source: 1,
+                synthetic: 2,
+                unsupported: 2,
+            },
+            independentRealFixtureCount: 1,
         });
-        expect(corpus.fixtures).toHaveLength(1);
-        expect(corpus.fixtures[0]).toMatchObject({
-            id: 'analysis-v3-real',
-            fixturePath: REAL_FIXTURE_PATH,
-            provenance: {
-                kind: 'real',
-                label: 'Current real supported v3 fixture',
-            },
-            expected: {
-                runtimeMode: 'exact_replay_supported',
-                parityStatus: 'drift_detected',
-                emulationStatus: 'not_run',
-                gradeBand: 'out_of_band',
-            },
-            actual: {
-                fixtureKind: 'file',
-                runtimeMode: 'exact_replay_supported',
-                parityStatus: 'drift_detected',
-                emulationStatus: 'not_run',
-                gradeBand: 'out_of_band',
-                gradeSource: 'shared_validation_thresholds',
-            },
-            passed: true,
-            failures: [],
+
+        expect(corpus.fixtures).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                id: 'analysis-v3-real',
+                fixturePath: REAL_FIXTURE_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'real',
+                    label: 'Current independent supported v3 fixture',
+                    countsTowardIndependentRealCoverage: true,
+                }),
+                expected: expect.objectContaining({
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'out_of_band',
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'file',
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'out_of_band',
+                }),
+                passed: true,
+                failures: [],
+            }),
+            expect.objectContaining({
+                id: '2026-04-03-shared-source-path',
+                fixturePath: SHARED_SOURCE_FIXTURE_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'shared_source',
+                    label: 'Shared-source dated directory path proof derived from analysis-v3.log',
+                    sharedSourcePath: 'analysis-v3.log',
+                    countsTowardIndependentRealCoverage: false,
+                }),
+                expected: expect.objectContaining({
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'diverged_from_original',
+                    gradeBand: 'out_of_band',
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'directory',
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'diverged_from_original',
+                    gradeBand: 'out_of_band',
+                }),
+                passed: true,
+                failures: [],
+            }),
+            expect.objectContaining({
+                id: 'analysis-v2-legacy',
+                fixturePath: LEGACY_FIXTURE_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'unsupported',
+                    unsupportedReason: 'schema_v2_legacy',
+                    countsTowardIndependentRealCoverage: false,
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'file',
+                    runtimeMode: 'validation_only_unsupported',
+                    parityStatus: 'runtime_unsupported',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'runtime_unsupported',
+                }),
+                passed: true,
+                failures: [],
+            }),
+            expect.objectContaining({
+                id: 'analysis-v2-legacy-2',
+                fixturePath: LEGACY_FIXTURE_2_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'unsupported',
+                    unsupportedReason: 'schema_v2_legacy',
+                    countsTowardIndependentRealCoverage: false,
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'file',
+                    runtimeMode: 'validation_only_unsupported',
+                    parityStatus: 'runtime_unsupported',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'runtime_unsupported',
+                }),
+                passed: true,
+                failures: [],
+            }),
+            expect.objectContaining({
+                id: 'schema-v3-temp-basal-exact',
+                fixturePath: TEMP_BASAL_FIXTURE_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'synthetic',
+                    countsTowardIndependentRealCoverage: false,
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'file',
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'exact_parity',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'exact',
+                }),
+                passed: true,
+                failures: [],
+            }),
+            expect.objectContaining({
+                id: 'schema-v3-partial-seed-validation-only',
+                fixturePath: PARTIAL_SEED_FIXTURE_PATH,
+                provenance: expect.objectContaining({
+                    kind: 'synthetic',
+                    countsTowardIndependentRealCoverage: false,
+                }),
+                actual: expect.objectContaining({
+                    fixtureKind: 'file',
+                    runtimeMode: 'validation_only_unsupported',
+                    parityStatus: 'runtime_unsupported',
+                    emulationStatus: 'not_run',
+                    gradeBand: 'runtime_unsupported',
+                }),
+                passed: true,
+                failures: [],
+            }),
+        ]));
+
+        const sharedSourceFixture = corpus.fixtures.find((fixture) => fixture.id === '2026-04-03-shared-source-path');
+        expect(sharedSourceFixture.actual.firstOriginalDriftTimeIso).toBeTruthy();
+        expect(sharedSourceFixture.actual.firstEmulatedDivergenceTimeIso).toBeTruthy();
+    });
+
+    it('fails fast when provenance metadata is incomplete', () => {
+        withCorpusConfig({
+            version: 1,
+            fixtures: [
+                {
+                    id: 'missing-provenance-coverage-flag',
+                    fixturePath: REAL_FIXTURE_PATH,
+                    provenance: { kind: 'real', label: 'broken manifest' },
+                    expected: {
+                        runtimeMode: 'exact_replay_supported',
+                        parityStatus: 'drift_detected',
+                        emulationStatus: 'not_run',
+                        gradeBand: 'out_of_band',
+                    },
+                },
+            ],
+        }, (configPath) => {
+            const stderr = runCorpusFailure([configPath]);
+
+            expect(stderr).toContain(`Corpus fixture missing-provenance-coverage-flag in ${configPath} must include provenance.countsTowardIndependentRealCoverage as a boolean.`);
         });
-        expect(corpus.fixtures[0].actual.firstOriginalDriftTimeIso).toBeTruthy();
-        expect(corpus.fixtures[0].actual.warningSectionCounts.originalParity).toBeGreaterThan(0);
+    });
+
+    it('rejects shared-source fixtures that omit their comparison source', () => {
+        withCorpusConfig({
+            version: 1,
+            fixtures: [
+                {
+                    id: 'missing-shared-source-path',
+                    fixturePath: SHARED_SOURCE_FIXTURE_PATH,
+                    provenance: {
+                        kind: 'shared_source',
+                        label: 'broken shared-source entry',
+                        countsTowardIndependentRealCoverage: false,
+                    },
+                    expected: {
+                        runtimeMode: 'exact_replay_supported',
+                        parityStatus: 'drift_detected',
+                        emulationStatus: 'diverged_from_original',
+                        gradeBand: 'out_of_band',
+                    },
+                    overrideStartTime: 1773702288068,
+                    overrideProfile: { sens: 38 },
+                },
+            ],
+        }, (configPath) => {
+            const stderr = runCorpusFailure([configPath]);
+
+            expect(stderr).toContain(`Corpus fixture missing-shared-source-path in ${configPath} must include provenance.sharedSourcePath for shared_source fixtures.`);
+        });
+    });
+
+    it('fails before replay execution when the shared-source reference is missing', () => {
+        withCorpusConfig({
+            version: 1,
+            fixtures: [
+                {
+                    id: 'missing-shared-source-target',
+                    fixturePath: SHARED_SOURCE_FIXTURE_PATH,
+                    provenance: {
+                        kind: 'shared_source',
+                        label: 'broken shared-source reference',
+                        sharedSourcePath: 'missing.analysis.log',
+                        countsTowardIndependentRealCoverage: false,
+                    },
+                    expected: {
+                        runtimeMode: 'exact_replay_supported',
+                        parityStatus: 'drift_detected',
+                        emulationStatus: 'diverged_from_original',
+                        gradeBand: 'out_of_band',
+                    },
+                    overrideStartTime: 1773702288068,
+                    overrideProfile: { sens: 38 },
+                },
+            ],
+        }, (configPath, tempDir) => {
+            const stderr = runCorpusFailure([configPath]);
+
+            expect(stderr).toContain(`Shared-source provenance path for missing-shared-source-target does not exist: ${join(tempDir, 'missing.analysis.log')}`);
+        });
     });
 
     it('fails fast when expected status fields are missing from corpus metadata', () => {
@@ -118,7 +316,11 @@ describe('replay-validation-corpus script', () => {
                 {
                     id: 'missing-parity',
                     fixturePath: REAL_FIXTURE_PATH,
-                    provenance: { kind: 'real', label: 'broken manifest' },
+                    provenance: {
+                        kind: 'real',
+                        label: 'broken manifest',
+                        countsTowardIndependentRealCoverage: true,
+                    },
                     expected: {
                         runtimeMode: 'exact_replay_supported',
                         emulationStatus: 'not_run',
@@ -140,7 +342,11 @@ describe('replay-validation-corpus script', () => {
                 {
                     id: 'unknown-grade',
                     fixturePath: REAL_FIXTURE_PATH,
-                    provenance: { kind: 'real', label: 'broken manifest' },
+                    provenance: {
+                        kind: 'real',
+                        label: 'broken manifest',
+                        countsTowardIndependentRealCoverage: true,
+                    },
                     expected: {
                         runtimeMode: 'exact_replay_supported',
                         parityStatus: 'drift_detected',
@@ -163,7 +369,11 @@ describe('replay-validation-corpus script', () => {
                 {
                     id: 'missing-path',
                     fixturePath: 'missing.analysis.log',
-                    provenance: { kind: 'real', label: 'broken manifest' },
+                    provenance: {
+                        kind: 'real',
+                        label: 'broken manifest',
+                        countsTowardIndependentRealCoverage: true,
+                    },
                     expected: {
                         runtimeMode: 'exact_replay_supported',
                         parityStatus: 'drift_detected',
@@ -186,7 +396,11 @@ describe('replay-validation-corpus script', () => {
                 {
                     id: 'wrong-grade',
                     fixturePath: REAL_FIXTURE_PATH,
-                    provenance: { kind: 'real', label: 'deliberate mismatch' },
+                    provenance: {
+                        kind: 'real',
+                        label: 'deliberate mismatch',
+                        countsTowardIndependentRealCoverage: true,
+                    },
                     expected: {
                         runtimeMode: 'exact_replay_supported',
                         parityStatus: 'drift_detected',

@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SCRIPT_PATH = resolve(fileURLToPath(import.meta.url), '../replay-validation-report.mjs');
-const TEST_DATA_ROOT = resolve(process.cwd(), 'test-data');
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = resolve(SCRIPT_DIR, 'replay-validation-report.mjs');
+const PROJECT_ROOT = resolve(SCRIPT_DIR, '..');
+const TEST_DATA_ROOT = resolve(PROJECT_ROOT, 'test-data');
 const LATEST_FIXTURE_MANIFEST_PATH = resolve(TEST_DATA_ROOT, '2026-04-03/fixture.json');
 const REPORT_RUNTIME = 'node';
 
@@ -21,7 +23,7 @@ function parseJsonFromCli(stdout) {
 
 function runReportScript(args, fixturePath) {
     const result = spawnSync(REPORT_RUNTIME, [SCRIPT_PATH, fixturePath, ...args], {
-        cwd: process.cwd(),
+        cwd: PROJECT_ROOT,
         encoding: 'utf8',
     });
 
@@ -35,6 +37,8 @@ function runReportScript(args, fixturePath) {
 /**
  * The pipeline suite is manifest-driven so adding a real regression fixture means
  * dropping data under test-data/ and letting discovery pick it up automatically.
+ * The root comes from import.meta.url instead of process.cwd() so worktree runs
+ * stay pinned to the local checkout under Vitest/Nix path drift.
  */
 function discoverSimulationFixtureManifests(rootDir) {
     return readdirSync(rootDir, { withFileTypes: true })
@@ -76,6 +80,26 @@ function readFixtureManifest(manifestPath) {
         throw new Error(`Fixture manifest ${manifestPath} must include a non-empty string comparisonSourcePath.`);
     }
 
+    if (!isRecord(parsed.provenance)) {
+        throw new Error(`Fixture manifest ${manifestPath} must include a provenance object.`);
+    }
+
+    if (parsed.provenance.kind !== 'shared_source') {
+        throw new Error(`Fixture manifest ${manifestPath} provenance.kind must be "shared_source".`);
+    }
+
+    if (typeof parsed.provenance.label !== 'string' || parsed.provenance.label.length === 0) {
+        throw new Error(`Fixture manifest ${manifestPath} provenance.label must be a non-empty string.`);
+    }
+
+    if (typeof parsed.provenance.sharedSourcePath !== 'string' || parsed.provenance.sharedSourcePath.length === 0) {
+        throw new Error(`Fixture manifest ${manifestPath} provenance.sharedSourcePath must be a non-empty string.`);
+    }
+
+    if (parsed.provenance.countsTowardIndependentRealCoverage !== false) {
+        throw new Error(`Fixture manifest ${manifestPath} must keep countsTowardIndependentRealCoverage false for shared-source path proofs.`);
+    }
+
     if (typeof parsed.overrideStartTime !== 'number' || !Number.isFinite(parsed.overrideStartTime)) {
         throw new Error(`Fixture manifest ${manifestPath} must include a finite numeric overrideStartTime.`);
     }
@@ -111,6 +135,18 @@ function assertManifestFilesExist(manifestPath, manifest) {
         if (!existsSync(filePath)) {
             throw new Error(`Fixture manifest ${manifestPath} references missing file: ${file}`);
         }
+    }
+}
+
+function assertSharedSourceConsistency(manifestPath, manifest) {
+    const fixtureDir = dirname(manifestPath);
+    const comparisonSourcePath = resolve(fixtureDir, manifest.comparisonSourcePath);
+    const sharedSourcePath = resolve(fixtureDir, manifest.provenance.sharedSourcePath);
+
+    if (comparisonSourcePath !== sharedSourcePath) {
+        throw new Error(
+            `Fixture manifest ${manifestPath} provenance.sharedSourcePath must resolve to comparisonSourcePath for shared-source path proofs.`,
+        );
     }
 }
 
@@ -162,10 +198,22 @@ describe('simulation-pipeline fixtures', () => {
         expect(SIMULATION_MANIFEST_PATHS).toContain(LATEST_FIXTURE_MANIFEST_PATH);
     });
 
+    it('keeps the dated fixture classified as a shared-source path proof', () => {
+        const manifest = readFixtureManifest(LATEST_FIXTURE_MANIFEST_PATH);
+
+        expect(manifest.provenance).toEqual({
+            kind: 'shared_source',
+            label: 'Shared-source dated directory path proof derived from analysis-v3.log',
+            sharedSourcePath: '../analysis-v3.log',
+            countsTowardIndependentRealCoverage: false,
+        });
+    });
+
     for (const manifestPath of SIMULATION_MANIFEST_PATHS) {
         it(`replays ${relative(TEST_DATA_ROOT, dirname(manifestPath))} through its real filesystem path`, () => {
             const manifest = readFixtureManifest(manifestPath);
             assertManifestFilesExist(manifestPath, manifest);
+            assertSharedSourceConsistency(manifestPath, manifest);
 
             const { inputPath, comparisonSourcePath } = resolveFixturePaths(manifestPath, manifest);
             const overrideArgs = buildOverrideArgs(manifest);
@@ -189,6 +237,66 @@ describe('simulation-pipeline fixtures', () => {
         });
     });
 
+    it('fails on malformed provenance metadata in fixture manifests', () => {
+        withTemporaryFixture((tempDir) => {
+            const manifestPath = join(tempDir, 'fixture.json');
+            writeFileSync(manifestPath, JSON.stringify({
+                id: 'bad-provenance',
+                inputPath: '.',
+                files: ['2026-03-16.00.analysis.log'],
+                comparisonSourcePath: '../analysis-v3.log',
+                provenance: {
+                    kind: 'shared_source',
+                    label: 'broken shared-source fixture',
+                    sharedSourcePath: '../analysis-v3.log',
+                    countsTowardIndependentRealCoverage: true,
+                },
+                overrideStartTime: 1773702288068,
+                overrideProfile: { sens: 38 },
+                expected: {
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'diverged_from_original',
+                },
+            }, null, 2));
+
+            expect(() => readFixtureManifest(manifestPath)).toThrow(
+                `Fixture manifest ${manifestPath} must keep countsTowardIndependentRealCoverage false for shared-source path proofs.`,
+            );
+        });
+    });
+
+    it('fails when the shared-source provenance disagrees with the comparison source', () => {
+        withTemporaryFixture((tempDir) => {
+            const manifestPath = join(tempDir, 'fixture.json');
+            writeFileSync(join(tempDir, '2026-03-16.00.analysis.log'), '[]\n');
+            writeFileSync(manifestPath, JSON.stringify({
+                id: 'mismatched-shared-source',
+                inputPath: '.',
+                files: ['2026-03-16.00.analysis.log'],
+                comparisonSourcePath: '../analysis-v3.log',
+                provenance: {
+                    kind: 'shared_source',
+                    label: 'broken shared-source fixture',
+                    sharedSourcePath: '../different-source.log',
+                    countsTowardIndependentRealCoverage: false,
+                },
+                overrideStartTime: 1773702288068,
+                overrideProfile: { sens: 38 },
+                expected: {
+                    runtimeMode: 'exact_replay_supported',
+                    parityStatus: 'drift_detected',
+                    emulationStatus: 'diverged_from_original',
+                },
+            }, null, 2));
+
+            const manifest = readFixtureManifest(manifestPath);
+            expect(() => assertSharedSourceConsistency(manifestPath, manifest)).toThrow(
+                `Fixture manifest ${manifestPath} provenance.sharedSourcePath must resolve to comparisonSourcePath for shared-source path proofs.`,
+            );
+        });
+    });
+
     it('fails on malformed override metadata in fixture manifests', () => {
         withTemporaryFixture((tempDir) => {
             const manifestPath = join(tempDir, 'fixture.json');
@@ -197,6 +305,12 @@ describe('simulation-pipeline fixtures', () => {
                 inputPath: '.',
                 files: ['2026-03-16.00.analysis.log'],
                 comparisonSourcePath: '../analysis-v3.log',
+                provenance: {
+                    kind: 'shared_source',
+                    label: 'shared-source path proof',
+                    sharedSourcePath: '../analysis-v3.log',
+                    countsTowardIndependentRealCoverage: false,
+                },
                 overrideStartTime: 1773702288068,
                 overrideProfile: ['not-an-object'],
                 expected: {
@@ -218,6 +332,12 @@ describe('simulation-pipeline fixtures', () => {
                 inputPath: '.',
                 files: ['missing.analysis.log'],
                 comparisonSourcePath: '../analysis-v3.log',
+                provenance: {
+                    kind: 'shared_source',
+                    label: 'shared-source path proof',
+                    sharedSourcePath: '../analysis-v3.log',
+                    countsTowardIndependentRealCoverage: false,
+                },
                 overrideStartTime: 1773702288068,
                 overrideProfile: { sens: 38 },
                 expected: {

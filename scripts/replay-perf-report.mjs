@@ -10,7 +10,15 @@ import { spawn } from 'node:child_process';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 const DEFAULT_BASELINE_PATH = join(REPO_ROOT, 'test-data', 'replay-perf-baseline.json');
+
+/**
+ * Keep the perf set curated: one independent real replay path, a couple of
+ * exact/override synthetic paths, and a small pair of validation-only negatives.
+ * This guards the real operator path without letting perf runs balloon as the
+ * fixture corpus grows.
+ */
 const DEFAULT_SCENARIOS = [
+    { name: 'analysis-v3-real', fixturePath: join(REPO_ROOT, 'test-data', 'analysis-v3.log') },
     { name: 'seeded-exact', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.seeded.jsonl') },
     {
         name: 'seeded-override',
@@ -28,6 +36,10 @@ const DEFAULT_SCENARIOS = [
     { name: 'partial-seed-validation-only', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.partial-seed.jsonl') },
     { name: 'determine-only-validation-only', fixturePath: join(REPO_ROOT, 'src', 'lib', 'fixtures', 'analysis-log.schema-v3.determine-only.jsonl') },
 ];
+
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 async function resolveViteNodePath() {
     const pnpmDir = join(REPO_ROOT, 'node_modules', '.pnpm');
@@ -151,6 +163,117 @@ function baselineRefreshRequiredMessage() {
     return 'Baseline machine metadata differs from this machine. Refresh the baseline with `corepack pnpm run perf:replay` and update `test-data/replay-perf-baseline.json` if this machine should become the reference.';
 }
 
+function assertNonEmptyString(value, label) {
+    if (typeof value !== 'string' || value.length === 0) {
+        throw new Error(`${label} must be a non-empty string.`);
+    }
+
+    return value;
+}
+
+function assertFiniteNumber(value, label) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(`${label} must be a finite number.`);
+    }
+
+    return value;
+}
+
+function validateBaselineStateGrowth(value, label) {
+    if (!isRecord(value)) {
+        throw new Error(`${label} must be an object.`);
+    }
+
+    for (const key of [
+        'frameCount',
+        'executedEmulatedFrameCount',
+        'maxOriginalTreatmentStoreCount',
+        'maxEmulatedTreatmentStoreCount',
+        'maxOriginalAppliedTreatmentCount',
+        'maxEmulatedAppliedTreatmentCount',
+        'maxOriginalValidationCount',
+        'maxEmulatedValidationCount',
+        'maxOriginalGlucoseSampleCount',
+        'maxEmulatedGlucoseSampleCount',
+        'maxEmulatedHistoryGrowthCount',
+    ]) {
+        assertFiniteNumber(value[key], `${label}.${key}`);
+    }
+}
+
+function validateBaselineScenario(scenario, index) {
+    if (!isRecord(scenario)) {
+        throw new Error(`baseline.scenarios[${index}] must be an object.`);
+    }
+
+    assertNonEmptyString(scenario.name, `baseline.scenarios[${index}].name`);
+    assertFiniteNumber(scenario.frameCount, `baseline.scenarios[${index}].frameCount`);
+    assertFiniteNumber(scenario.sampleBatchCount, `baseline.scenarios[${index}].sampleBatchCount`);
+    assertFiniteNumber(scenario.replayMedianMs, `baseline.scenarios[${index}].replayMedianMs`);
+    assertFiniteNumber(scenario.validationMedianMs, `baseline.scenarios[${index}].validationMedianMs`);
+    validateBaselineStateGrowth(scenario.stateGrowth, `baseline.scenarios[${index}].stateGrowth`);
+
+    return scenario;
+}
+
+/**
+ * Reject malformed saved baselines explicitly so perf failures point at the file
+ * contract itself instead of exploding later in ratio math with vague errors.
+ */
+function validateBaseline(baseline) {
+    if (!isRecord(baseline)) {
+        throw new Error('baseline must be a JSON object.');
+    }
+
+    if (baseline.version !== 1) {
+        throw new Error('baseline.version must be 1.');
+    }
+
+    assertNonEmptyString(baseline.generatedAt, 'baseline.generatedAt');
+    assertFiniteNumber(baseline.warmupIterations, 'baseline.warmupIterations');
+    assertFiniteNumber(baseline.measurementIterations, 'baseline.measurementIterations');
+    assertFiniteNumber(baseline.sampleBatchCount, 'baseline.sampleBatchCount');
+    assertFiniteNumber(baseline.regressionThresholdRatio, 'baseline.regressionThresholdRatio');
+
+    if (!isRecord(baseline.machine)) {
+        throw new Error('baseline.machine must be an object.');
+    }
+
+    for (const key of ['hostname', 'platform', 'arch', 'nodeVersion']) {
+        assertNonEmptyString(baseline.machine[key], `baseline.machine.${key}`);
+    }
+
+    if (!Array.isArray(baseline.scenarios) || baseline.scenarios.length === 0) {
+        throw new Error('baseline.scenarios must be a non-empty array.');
+    }
+
+    const seenScenarioNames = new Set();
+    for (const [index, scenario] of baseline.scenarios.entries()) {
+        const validatedScenario = validateBaselineScenario(scenario, index);
+        if (seenScenarioNames.has(validatedScenario.name)) {
+            throw new Error(`baseline.scenarios contains duplicate scenario ${JSON.stringify(validatedScenario.name)}.`);
+        }
+        seenScenarioNames.add(validatedScenario.name);
+    }
+
+    return baseline;
+}
+
+async function loadBaseline(baselinePath) {
+    let parsed;
+    try {
+        parsed = JSON.parse(await readFile(baselinePath, 'utf8'));
+    } catch (error) {
+        throw new Error(`Baseline ${baselinePath} is malformed JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    try {
+        return validateBaseline(parsed);
+    } catch (error) {
+        throw new Error(`Baseline ${baselinePath} is invalid: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
 function compareToBaseline(baseline, measurements, machine) {
     const comparableMachine = baseline.machine.hostname === machine.hostname
         && baseline.machine.platform === machine.platform
@@ -158,10 +281,15 @@ function compareToBaseline(baseline, measurements, machine) {
         && baseline.machine.nodeVersion === machine.nodeVersion;
     const threshold = baseline.regressionThresholdRatio;
     const baselineByName = new Map(baseline.scenarios.map((scenario) => [scenario.name, scenario]));
+    const measurementNames = new Set(measurements.map((measurement) => measurement.name));
+    const staleBaselineScenarioNames = baseline.scenarios
+        .map((scenario) => scenario.name)
+        .filter((name) => !measurementNames.has(name));
 
     return {
         comparableMachine,
         requiresBaselineRefresh: !comparableMachine,
+        staleBaselineScenarioNames,
         scenarios: measurements.map((measurement) => {
             const scenarioBaseline = baselineByName.get(measurement.name);
             if (!scenarioBaseline) {
@@ -196,8 +324,8 @@ async function main() {
         return;
     }
 
-    const baselineJson = JSON.parse(await readFile(baselinePath, 'utf8'));
-    const check = compareToBaseline(baselineJson, measurementRun.measurements, measurementRun.machine);
+    const savedBaseline = await loadBaseline(baselinePath);
+    const check = compareToBaseline(savedBaseline, measurementRun.measurements, measurementRun.machine);
 
     const lines = [
         `Machine comparable: ${check.comparableMachine ? 'yes' : 'no'}`,
@@ -206,6 +334,10 @@ async function main() {
 
     if (!check.comparableMachine) {
         lines.push(baselineRefreshRequiredMessage());
+    }
+
+    if (check.staleBaselineScenarioNames.length > 0) {
+        lines.push(`Baseline has stale scenarios not present in the current measurement: ${check.staleBaselineScenarioNames.join(', ')}`);
     }
 
     for (const scenario of measurementRun.measurements) {
@@ -221,6 +353,10 @@ async function main() {
 
     if (!check.comparableMachine) {
         process.exit(2);
+    }
+
+    if (check.staleBaselineScenarioNames.length > 0) {
+        process.exit(1);
     }
 
     if (check.scenarios.some((scenario) => scenario.status !== 'pass')) {

@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 const SCRIPT_PATH = resolve(fileURLToPath(import.meta.url), '../replay-validation-report.mjs');
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOG_PATH = resolve(PROJECT_ROOT, 'test-data/analysis-v3.log');
+const LEGACY_V2_LOG_PATH = resolve(PROJECT_ROOT, 'test-data/analysis.log');
 const TEMP_BASAL_FIXTURE_PATH = resolve(PROJECT_ROOT, 'src/lib/fixtures/analysis-log.schema-v3.temp-basal.jsonl');
 const SECTION_KEYS = [
     'runtimeUnsupported',
@@ -193,6 +194,26 @@ describe('replay-validation-report script', () => {
         expect(report.sections.originalParity.map((warning) => warning.code)).toContain(
             'large_original_drift',
         );
+    });
+
+    it('converts legacy schema fixtures into structured validation-only unsupported reports', () => {
+        const jsonReport = parseJsonFromCli(runReportScript(['--json'], LEGACY_V2_LOG_PATH));
+        const textReport = runReportScript([], LEGACY_V2_LOG_PATH);
+
+        expect(jsonReport.fixturePath).toBe(LEGACY_V2_LOG_PATH);
+        expect(jsonReport.fixture.kind).toBe('file');
+        expect(jsonReport.runtime.mode).toBe('validation_only_unsupported');
+        expect(jsonReport.summary.parityStatus).toBe('runtime_unsupported');
+        expect(jsonReport.summary.emulationStatus).toBe('not_run');
+        expect(jsonReport.grading.overall.band).toBe('runtime_unsupported');
+        expect(jsonReport.summary.warningSectionCounts.runtimeUnsupported).toBeGreaterThan(0);
+        expect(jsonReport.sections.runtimeUnsupported).toEqual(expect.arrayContaining([
+            expect.objectContaining({ code: 'runtime_replay_unsupported' }),
+            expect.objectContaining({ code: 'legacy_schema_version' }),
+        ]));
+        expect(textReport).toContain('Runtime: validation_only_unsupported');
+        expect(textReport).toContain('- original parity: runtime_unsupported');
+        expect(textReport).toContain('[legacy_schema_version] Unsupported analysis log schema version: 2. analysis.log v3 is required.');
     });
 
     it('surfaces counterfactual stop metadata in json and text output', () => {

@@ -2,7 +2,15 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 
-import type { ImportedAnalysisSource } from '../src/lib/types';
+import type {
+    ImportedAnalysisSource,
+    ParsedAnalysisLog,
+    ReplayInspectionModel,
+    ReplayValidationFrame,
+    ReplayValidationReport,
+    ReplayValidationSummary,
+    ReplayValidationWarning,
+} from '../src/lib/types';
 
 type OverrideProfile = Partial<{
     target_bg: number;
@@ -35,6 +43,9 @@ type LoadedFixtureInput =
         importedSources: ImportedAnalysisSource[];
     };
 
+type BuildReplayValidationGrading = typeof import('../src/lib/replay/validationGrades').buildReplayValidationGrading;
+type BranchValidationTolerances = typeof import('../src/lib/replay/validationGrades').BRANCH_VALIDATION_TOLERANCES;
+
 const DEFAULT_INSULIN_CONFIG = {
     dia: 9,
     peak: 55,
@@ -45,6 +56,7 @@ const DEFAULT_INSULIN_CONFIG = {
 
 const FIXTURE_MANIFEST_NAME = 'fixture.json';
 const SUPPORTED_DIRECTORY_SUFFIXES = ['.log', '.jsonl'];
+const LEGACY_SCHEMA_ERROR_PREFIX = 'Unsupported analysis log schema version:';
 
 function parseOverrideStart(value: string): number {
     const numeric = Number(value);
@@ -211,23 +223,139 @@ async function loadFixtureInput(
     };
 }
 
+function isLegacySchemaUnsupportedError(error: unknown): error is Error {
+    return error instanceof Error && error.message.startsWith(LEGACY_SCHEMA_ERROR_PREFIX);
+}
+
+function buildLegacyUnsupportedInspection(message: string): ReplayInspectionModel {
+    const support = {
+        level: 'limited' as const,
+        label: 'limited confidence',
+        summary: 'Legacy-schema logs are reported as validation-only unsupported before replay execution.',
+        reasons: [message],
+    };
+
+    return {
+        support,
+        firstOriginalDrift: {
+            kind: 'original_vs_logged',
+            label: 'Original replay vs logged baseline',
+            status: 'runtime_unsupported',
+            support,
+            reasons: [message],
+            deltas: [],
+        },
+        firstEmulatedDivergence: {
+            kind: 'emulated_vs_original',
+            label: 'Emulated branch vs original branch',
+            status: 'not_run',
+            support,
+            reasons: [],
+            deltas: [],
+        },
+    };
+}
+
+/**
+ * Older schema fixtures are still valuable corpus negatives. Converting the
+ * parser failure into a structured validation report keeps the corpus honest:
+ * the fixture stays visible as unsupported instead of disappearing behind a
+ * hard CLI error.
+ */
+function buildLegacySchemaUnsupportedReport(
+    message: string,
+    buildReplayValidationGrading: BuildReplayValidationGrading,
+    tolerances: BranchValidationTolerances,
+): ReplayValidationReport {
+    const warnings: ReplayValidationWarning[] = [
+        { code: 'runtime_replay_unsupported', message: 'Runtime replay did not execute for this log.' },
+        { code: 'legacy_schema_version', message },
+    ];
+    const summary: ReplayValidationSummary = {
+        totalFrames: 0,
+        loggedFrameCount: 0,
+        originalWithinToleranceCount: 0,
+        originalWithinToleranceRatio: 0,
+        meanAbsBgDelta: 0,
+        meanAbsEventualBgDelta: 0,
+        maxAbsEventualBgDelta: 0,
+        maxAbsCurrentBasalDelta: 0,
+        maxAbsIobDelta: 0,
+        maxAbsRateDelta: 0,
+        maxAbsDurationDelta: 0,
+        maxAbsUnitsDelta: 0,
+        maxAbsVariableSensDelta: 0,
+        parityStatus: 'runtime_unsupported',
+        emulationStatus: 'not_run',
+        emulatedDivergenceFrameCount: 0,
+        warnings,
+    };
+
+    return {
+        fidelity: {
+            level: 'approximate',
+            reasons: [message],
+        },
+        runtime: {
+            mode: 'validation_only_unsupported',
+            unsupportedReasons: [],
+        },
+        tolerances,
+        missingEventClasses: [],
+        frames: [] as ReplayValidationFrame[],
+        sections: {
+            runtimeUnsupported: warnings,
+            runtimeNotes: [],
+            importFidelity: [],
+            checkpointContinuity: [],
+            originalParity: [],
+            emulatedDivergence: [],
+            pumpEnactment: [],
+        },
+        summary,
+        grading: buildReplayValidationGrading('validation_only_unsupported', summary),
+        inspection: buildLegacyUnsupportedInspection(message),
+    };
+}
+
 async function main() {
     const { fixturePath, overrideStartTime, overrideProfile } = parseArgs(process.argv);
 
     console.log = () => {};
     console.warn = () => {};
 
-    const [{ runReplayEmulation }, { buildReplayValidationReport }, { createImportedAnalysisSources, parseAnalysisImport }, { parseLog }] = await Promise.all([
+    const [
+        { runReplayEmulation },
+        { buildReplayValidationReport },
+        { createImportedAnalysisSources, parseAnalysisImport },
+        { parseLog },
+        { BRANCH_VALIDATION_TOLERANCES, buildReplayValidationGrading },
+    ] = await Promise.all([
         import('../src/lib/replay/branch'),
         import('../src/lib/replay/validation'),
         import('../src/lib/analysisImport'),
         import('../src/lib/readaapslog'),
+        import('../src/lib/replay/validationGrades'),
     ]);
 
     const loadedFixture = await loadFixtureInput(fixturePath, createImportedAnalysisSources);
-    const parsed = loadedFixture.kind === 'directory'
-        ? parseAnalysisImport(loadedFixture.importedSources)
-        : parseLog(loadedFixture.logText);
+
+    let parsed: ParsedAnalysisLog;
+    try {
+        parsed = loadedFixture.kind === 'directory'
+            ? parseAnalysisImport(loadedFixture.importedSources)
+            : parseLog(loadedFixture.logText);
+    } catch (error) {
+        if (!isLegacySchemaUnsupportedError(error)) {
+            throw error;
+        }
+
+        process.stdout.write(JSON.stringify(
+            buildLegacySchemaUnsupportedReport(error.message, buildReplayValidationGrading, BRANCH_VALIDATION_TOLERANCES),
+        ));
+        return;
+    }
+
     const results = runReplayEmulation(parsed, DEFAULT_INSULIN_CONFIG, overrideStartTime, overrideProfile);
     const report = buildReplayValidationReport(parsed, results);
     process.stdout.write(JSON.stringify(report));
