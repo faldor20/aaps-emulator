@@ -1,4 +1,4 @@
-import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseState } from './glucoseReplay';
+import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseStateFromSeed } from './glucoseReplay';
 import { buildReplayValidationReport } from './validation';
 import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
 import { advanceBranchStateToTime, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, findOverrideConflictFields, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
@@ -305,13 +305,16 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         }
 
         if (!originalGlucoseSeeded) {
+            // Bootstrapping from the replay seed history preserves the pre-frame
+            // glucose window determine-basal used, which is required for the first
+            // replayed delta/average trend fields to be meaningful.
             originalState = {
                 ...originalState,
-                glucoseState: seedBranchGlucoseState(frame.input.glucoseStatus, branchGlucoseReplayMode),
+                glucoseState: seedBranchGlucoseStateFromSeed(originalState.seed.glucose, branchGlucoseReplayMode),
             };
             emulatedState = {
                 ...emulatedState,
-                glucoseState: seedBranchGlucoseState(frame.input.glucoseStatus, branchGlucoseReplayMode),
+                glucoseState: seedBranchGlucoseStateFromSeed(emulatedState.seed.glucose, branchGlucoseReplayMode),
             };
             originalGlucoseSeeded = true;
         }
@@ -351,7 +354,10 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             insulinConfig: insulinConf,
             fidelity,
             mode: 'original',
-            useDerivedGlucoseInput: true,
+            // The validation branch is anchored to the logged determine-basal input.
+            // Branch-local glucose replay still updates in the background so future
+            // counterfactual projections can start from the observed glucose path.
+            useDerivedGlucoseInput: false,
         });
         originalState = originalFrame.state;
         if (splitActivated) {
@@ -392,6 +398,10 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 mode: 'emulated',
                 overrideProfile: policy.shouldApplyOverride ? overrideProfile : undefined,
                 glucoseStateOverride,
+                // Only counterfactual replay should switch determine-basal onto
+                // projected glucose inputs. Unchanged parity mode stays anchored to
+                // the logged glucoseStatus so branch divergence comes from actual
+                // treatment/path changes, not synthetic glucose drift.
                 useDerivedGlucoseInput: executionMode === 'counterfactual',
             });
             emulatedBranchExecuted = true;

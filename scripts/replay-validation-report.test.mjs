@@ -192,7 +192,8 @@ describe('replay-validation-report script', () => {
         expect(report.inspection.firstOriginalDrift.timeIso).toBe(report.summary.firstOriginalDriftTimeIso);
         expect(report.summary.maxAbsCurrentBasalDelta).toBe(0);
         expect(report.inspection.firstOriginalDrift.explanation.comparisons.originalVsLogged.deltas).toEqual([
-            expect.objectContaining({ field: 'duration' }),
+            expect.objectContaining({ field: 'eventualBG' }),
+            expect.objectContaining({ field: 'iob' }),
         ]);
         expect(report.summary.unsupportedReasonCodes).toEqual([]);
         expect(Object.keys(report.summary.warningSectionCounts)).toEqual(SECTION_KEYS);

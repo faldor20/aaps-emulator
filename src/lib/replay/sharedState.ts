@@ -32,6 +32,21 @@ function cloneSharedGlucoseSample(sample: ReplaySharedGlucoseSample): ReplayShar
     return { ...sample };
 }
 
+/**
+ * determine-basal expects the xDrip/AAPS noise code domain, not raw glucose-sized
+ * numbers. Some imported fixtures duplicate the glucose reading into `noise`, which
+ * would incorrectly force replay down the noisy-CGM fallback path.
+ */
+function normalizeReplaySensorNoise(noise: number | undefined): number | undefined {
+    if (noise === undefined) {
+        return undefined;
+    }
+
+    return Number.isFinite(noise) && noise >= 0 && noise <= 4
+        ? noise
+        : undefined;
+}
+
 function cloneTempTarget(target: ReplayTempTargetStateV3 | undefined): ReplayTempTargetStateV3 | undefined {
     return target ? { ...target } : undefined;
 }
@@ -70,7 +85,7 @@ function resolveSeedGlucoseAnchor(seed: ReplayRuntimeSeed): ReplaySharedGlucoseS
         return {
             time: seed.glucose.glucoseStatus.date,
             bg: seed.glucose.glucoseStatus.glucose,
-            noise: seed.glucose.glucoseStatus.noise,
+            noise: normalizeReplaySensorNoise(seed.glucose.glucoseStatus.noise),
         };
     }
 
@@ -84,7 +99,7 @@ function resolveSeedGlucoseAnchor(seed: ReplayRuntimeSeed): ReplaySharedGlucoseS
             entityId: latest.entityId,
             time: latest.time,
             bg: latest.glucose,
-            noise: latest.noise,
+            noise: normalizeReplaySensorNoise(latest.noise),
             source: latest.source,
         }
         : undefined;
@@ -381,7 +396,7 @@ export function createInitialSharedState(seed: ReplayRuntimeSeed): ReplaySharedS
             entityId: sample.entityId,
             time: sample.time,
             bg: sample.glucose,
-            noise: sample.noise,
+            noise: normalizeReplaySensorNoise(sample.noise),
             source: sample.source,
         });
     }, []);
@@ -574,7 +589,7 @@ const glucoseEventReducer: ReplayEventReducer<ReplaySharedState, ReplayCanonical
                 entityId: event.entityId,
                 time: event.time,
                 bg: event.glucose,
-                noise: event.noise,
+                noise: normalizeReplaySensorNoise(event.noise),
                 source: event.source,
             }),
         };
@@ -706,7 +721,7 @@ export function syncBranchGlucoseStateFromShared(
             ...seedBranchGlucoseState({
                 ...baseline,
                 glucose: nextSamples[0].bg,
-                noise: nextSamples[0].noise ?? baseline.noise,
+                noise: normalizeReplaySensorNoise(nextSamples[0].noise) ?? baseline.noise,
                 date: nextSamples[0].time,
                 useFSL1minuteRaw: sharedState.glucoseUseFsl1MinuteRaw,
             }, state.mode),
@@ -725,7 +740,7 @@ export function syncBranchGlucoseStateFromShared(
         ...deriveReplayGlucoseStatus(nextState, {
             ...baseline,
             glucose: latestSample?.bg ?? baseline.glucose,
-            noise: latestSample?.noise ?? baseline.noise,
+            noise: normalizeReplaySensorNoise(latestSample?.noise) ?? baseline.noise,
             date: latestSample?.time ?? baseline.date,
             useFSL1minuteRaw: sharedState.glucoseUseFsl1MinuteRaw,
         }, targetBg, latestSample?.time ?? frameTime),

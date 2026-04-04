@@ -626,7 +626,7 @@ export function runBranchFrame(input: RunBranchFrameInput): RunBranchFrameOutput
     const branch = createBranchResult(step, rawResult, step.iobData, input.fidelity, validation);
     // For the original branch this is validation/debug information. For the emulated
     // branch it becomes future branch history.
-    const replayedHistory = buildReplayHistory(rawResult, new Date(input.frame.input.currentTime));
+    const replayedHistory = buildReplayHistory(rawResult, new Date(input.frame.input.currentTime), step.currentTemp);
 
     if (input.mode === 'original' && !shouldUseDerivedGlucose) {
         glucoseState = updateOriginalGlucoseState(glucoseState, input.frame.input.glucoseStatus, input.frame.input.profile.target_bg);

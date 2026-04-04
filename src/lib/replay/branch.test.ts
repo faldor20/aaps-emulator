@@ -565,6 +565,17 @@ describe('runReplayEmulation', () => {
         expect(snapshot.mealState.entries).toBeDefined();
     });
 
+    it('does not manufacture a new zero temp at the first analysis-v3 replay frame', () => {
+        const parsed = parseLog(analysisV3Log);
+        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, {});
+        const firstReplayRow = results[0];
+
+        expect(firstReplayRow.diagnostics?.emulatedHistoryGrowthCount).toBe(0);
+        expect(firstReplayRow.derived?.bgOffset ?? 0).toBeCloseTo(0, 6);
+        expect(firstReplayRow.emulated?.rate).toBe(firstReplayRow.og.rate);
+        expect(firstReplayRow.emulated?.duration).toBe(firstReplayRow.og.duration);
+    });
+
     it('keeps real analysis-v3 import data usable for replay-driven UI datasets', () => {
         const parsed = parseLog(analysisV3Log);
         const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0]?.input.currentTime, {});

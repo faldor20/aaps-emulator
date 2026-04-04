@@ -8,7 +8,7 @@ import { branchGlucoseReplayMode } from './glucoseReplay';
 import type { ReplayFrame, ReplayFixedNonLoopEventEntry, ReplayEventProvenance, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
 import { buildCanonicalReplayTimeline } from './timeline';
 import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayBranchContext, snapshotReplayStateFootprint } from './branchRunner';
-import { applyFixedEvent } from './sharedState';
+import { applyFixedEvent, syncBranchGlucoseStateFromShared } from './sharedState';
 
 function buildSeedCheckpoint(timestamp: number) {
     return {
@@ -854,6 +854,40 @@ describe('branch runner', () => {
             noise: 1,
         });
         expect(state.sharedState.glucoseUseFsl1MinuteRaw).toBe(false);
+    });
+
+    it('ignores impossible shared glucose noise values when rebuilding glucose status', () => {
+        const currentTime = localTimestamp(6, 5);
+        const frame = buildFrame(currentTime, 0.95);
+        const state = createInitialBranchState(buildSeed({
+            glucose: {
+                atTime: currentTime,
+                glucoseStatus: {
+                    glucose: 120,
+                    noise: 0,
+                    delta: 0,
+                    short_avgdelta: 0,
+                    long_avgdelta: 0,
+                    date: currentTime,
+                },
+                history: [
+                    { time: currentTime - 300_000, glucose: 115, noise: 115 },
+                    { time: currentTime, glucose: 120, noise: 185 },
+                ],
+            },
+        }));
+
+        expect(state.sharedState.glucoseSamples.at(-1)?.noise).toBeUndefined();
+
+        const synced = syncBranchGlucoseStateFromShared(
+            state.glucoseState,
+            state.sharedState,
+            frame.input.glucoseStatus,
+            frame.input.profile.target_bg,
+            currentTime,
+        );
+
+        expect(synced.lastDerivation?.glucoseStatus.noise).toBe(0);
     });
 
     function buildRunningModeEntry(time: number, mode: string): ReplayFixedNonLoopEventEntry {

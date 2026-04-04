@@ -10,7 +10,7 @@ export default defineConfig({
 		},
 		"watch": {
 			ignored
-				: ['**/.direnv/**', '**/.devenv/**', '**/node_modules/**']
+				: ['**/.direnv/**', '**/.devenv/**', '**/node_modules/**', "**/.bg-shell/**"]
 
 		}
 	},

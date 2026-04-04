@@ -71,7 +71,26 @@ export function buildNeutralCurrentTemp(profile: AutoISFProfile, targetTime: num
     };
 }
 
-export function buildReplayHistory(result: DetermineBasalResult, fallbackTime: Date): ReplayHistoryItem[] {
+/**
+ * determine-basal returns the requested temp state, but that does not always imply
+ * a new pump command. When the same temp rate is already running for at least the
+ * requested duration, AAPS can leave the existing temp in place without emitting a
+ * new treatment event. Replaying that as a fresh temp would invent insulin history
+ * the log never enacted.
+ */
+function shouldAppendTempBasalResult(result: DetermineBasalResult, currentTemp?: CurrentTemp): boolean {
+    if (result.rate === undefined || result.duration === undefined || result.duration <= 0) {
+        return false;
+    }
+
+    if (!currentTemp || currentTemp.duration <= 0) {
+        return true;
+    }
+
+    return !(currentTemp.rate === result.rate && currentTemp.duration >= result.duration);
+}
+
+export function buildReplayHistory(result: DetermineBasalResult, fallbackTime: Date, currentTemp?: CurrentTemp): ReplayHistoryItem[] {
     const replayTimestamp = normalizeReplayTimestamp(result.deliverAt, fallbackTime);
     const history: ReplayHistoryItem[] = [];
 
@@ -84,11 +103,11 @@ export function buildReplayHistory(result: DetermineBasalResult, fallbackTime: D
         });
     }
 
-    if (result.rate !== undefined && result.duration !== undefined && result.duration > 0) {
+    if (shouldAppendTempBasalResult(result, currentTemp)) {
         history.push({
             eventType: 'Temp Basal',
-            rate: result.rate,
-            duration: result.duration,
+            rate: result.rate as number,
+            duration: result.duration as number,
             timestamp: replayTimestamp,
         });
     }

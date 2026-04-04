@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { advanceBgReplay, applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, integrateBgReplay, projectBgReplay, seedBranchGlucoseState } from './glucoseReplay';
+import { advanceBgReplay, applyBgReplayToGlucoseStatus, branchGlucoseReplayMode, integrateBgReplay, projectBgReplay, seedBranchGlucoseState, seedBranchGlucoseStateFromSeed } from './glucoseReplay';
 
 function baseGlucoseStatus(time: number, glucose = 150) {
     return {
@@ -106,5 +106,34 @@ describe('glucoseReplay', () => {
         expect(updated.short_avgdelta).toBe(-2);
         expect(updated.long_avgdelta).toBe(-2);
         expect(updated.bg_acceleration).toBe(-1);
+    });
+
+    it('bootstraps replay from the imported seed glucose window', () => {
+        const state = seedBranchGlucoseStateFromSeed({
+            atTime: Date.parse('2024-03-09T00:15:00Z'),
+            glucoseStatus: {
+                ...baseGlucoseStatus(Date.parse('2024-03-09T00:15:00Z'), 135),
+                delta: 5,
+            },
+            history: [
+                { time: Date.parse('2024-03-09T00:05:00Z'), glucose: 120 },
+                { time: Date.parse('2024-03-09T00:10:00Z'), glucose: 130 },
+                { time: Date.parse('2024-03-09T00:15:00Z'), glucose: 135 },
+            ],
+        });
+
+        expect(state.seeded).toBe(true);
+        expect(state.samples).toEqual([
+            { time: Date.parse('2024-03-09T00:05:00Z'), bg: 120 },
+            { time: Date.parse('2024-03-09T00:10:00Z'), bg: 130 },
+            { time: Date.parse('2024-03-09T00:15:00Z'), bg: 135 },
+        ]);
+        expect(state.latest).toMatchObject({
+            time: Date.parse('2024-03-09T00:15:00Z'),
+            originalBg: 135,
+            emulatedBg: 135,
+            bgOffset: 0,
+        });
+        expect(state.lastSyncedSharedGlucoseTime).toBe(Date.parse('2024-03-09T00:15:00Z'));
     });
 });

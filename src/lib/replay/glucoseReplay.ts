@@ -1,6 +1,6 @@
 import { appendGlucoseSample } from './glucoseHistory';
 import { deriveGlucoseStatusFromSamples } from './glucoseStatus';
-import type { BranchGlucoseReplayMode, BranchGlucoseState, GlucoseStatus } from '../types';
+import type { BranchGlucoseReplayMode, BranchGlucoseState, GlucoseStatus, ReplayRuntimeSeed } from '../types';
 
 type BgReplayStep = {
     time: number;
@@ -52,6 +52,78 @@ export function seedBranchGlucoseState(glucoseStatus: GlucoseStatus, mode: Branc
             reasons: [],
         },
         approximationReasons: [],
+    };
+}
+
+/**
+ * Seed replay from the imported runtime window instead of a single current frame.
+ *
+ * The replay seed already carries the pre-frame glucose history that determine-basal
+ * used to compute delta and average trend fields. Starting from only one current
+ * sample collapses those fields toward zero and manufactures glucose drift on the
+ * very first replayed frame.
+ */
+export function seedBranchGlucoseStateFromSeed(seedGlucose: ReplayRuntimeSeed['glucose'], mode: BranchGlucoseReplayMode = DEFAULT_REPLAY_MODE): BranchGlucoseState {
+    const anchorStatus = seedGlucose.glucoseStatus;
+    const anchorTime = anchorStatus?.date ?? seedGlucose.atTime;
+    const seededHistory = seedGlucose.history
+        .filter((sample) => sample.time <= anchorTime)
+        .sort((left, right) => left.time - right.time);
+
+    if (!anchorStatus && seededHistory.length === 0) {
+        return {
+            samples: [],
+            mode,
+            seeded: false,
+            approximationReasons: [],
+            lastSyncedSharedGlucoseTime: undefined,
+        };
+    }
+
+    const fallbackAnchor = seededHistory.at(-1);
+    const baseStatus: GlucoseStatus = anchorStatus
+        ? {
+            ...anchorStatus,
+            dura_ISF_minutes: anchorStatus.dura_ISF_minutes ?? 0,
+            dura_ISF_average: anchorStatus.dura_ISF_average ?? 0,
+            useFSL1minuteRaw: anchorStatus.useFSL1minuteRaw ?? false,
+            parabola_fit_correlation: anchorStatus.parabola_fit_correlation ?? 0,
+            parabola_fit_minutes: anchorStatus.parabola_fit_minutes ?? 0,
+            parabola_fit_last_delta: anchorStatus.parabola_fit_last_delta ?? 0,
+            parabola_fit_next_delta: anchorStatus.parabola_fit_next_delta ?? 0,
+            parabola_fit_a0: anchorStatus.parabola_fit_a0 ?? 0,
+            parabola_fit_a1: anchorStatus.parabola_fit_a1 ?? 0,
+            parabola_fit_a2: anchorStatus.parabola_fit_a2 ?? 0,
+            bg_acceleration: anchorStatus.bg_acceleration ?? 0,
+        }
+        : {
+            glucose: fallbackAnchor?.glucose ?? 0,
+            noise: fallbackAnchor?.noise ?? 0,
+            delta: 0,
+            short_avgdelta: 0,
+            long_avgdelta: 0,
+            date: fallbackAnchor?.time ?? anchorTime,
+            dura_ISF_minutes: 0,
+            dura_ISF_average: fallbackAnchor?.glucose ?? 0,
+            useFSL1minuteRaw: false,
+            parabola_fit_correlation: 0,
+            parabola_fit_minutes: 0,
+            parabola_fit_last_delta: 0,
+            parabola_fit_next_delta: 0,
+            parabola_fit_a0: 0,
+            parabola_fit_a1: 0,
+            parabola_fit_a2: 0,
+            bg_acceleration: 0,
+        };
+
+    let state = seedBranchGlucoseState(baseStatus, mode);
+    for (const sample of seededHistory) {
+        state = appendGlucoseSample(state, { time: sample.time, bg: sample.glucose });
+    }
+
+    return {
+        ...state,
+        lastSyncedSharedGlucoseTime: Math.max(baseStatus.date, seededHistory.at(-1)?.time ?? baseStatus.date),
     };
 }
 
