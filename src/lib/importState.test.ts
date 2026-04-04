@@ -59,8 +59,13 @@ describe('importState', () => {
             throw new Error('expected downgraded state');
         }
 
+        expect(state.headline).toBe('Saved log loaded with validation-only replay');
+        expect(state.detail).toContain('validation-only mode');
         expect(state.snapshot.runtimeMode).toBe('validation_only_unsupported');
         expect(state.snapshot.warningSections.map((section) => section.key)).toContain('runtimeUnsupported');
+        expect(
+            state.snapshot.warningSections.find((section) => section.key === 'runtimeUnsupported')?.warningCount,
+        ).toBeGreaterThan(0);
         expect(state.snapshot.warningCount).toBeGreaterThan(0);
     });
 
@@ -110,6 +115,50 @@ describe('importState', () => {
             throw new Error('expected failure state');
         }
         expect(state.details).toContain('Only analysis.log schema v3 imports are supported.');
+    });
+
+    it('maps stale saved-log reload failures to a stable stale_saved_log code', () => {
+        setImportOutcome('file_import', 'seeded.analysis.log', buildReport(seededLog));
+
+        const state = setImportFailure(
+            'saved_log_reload',
+            'seeded.analysis.log',
+            new Error('Saved log cache is stale. Re-import the original analysis.log.'),
+            true,
+        );
+
+        expect(state).toMatchObject({
+            kind: 'failure',
+            operation: 'saved_log_reload',
+            code: 'stale_saved_log',
+            preservedReplay: true,
+        });
+        if (state.kind !== 'failure') {
+            throw new Error('expected failure state');
+        }
+        expect(state.details).toContain('Re-import the original analysis.log so the cache can be rebuilt.');
+    });
+
+    it('maps malformed saved-log reload failures to a stable saved_log_malformed code', () => {
+        setImportOutcome('file_import', 'seeded.analysis.log', buildReport(seededLog));
+
+        const state = setImportFailure(
+            'saved_log_reload',
+            'seeded.analysis.log',
+            new SyntaxError('Unexpected token b in JSON at position 1'),
+            true,
+        );
+
+        expect(state).toMatchObject({
+            kind: 'failure',
+            operation: 'saved_log_reload',
+            code: 'saved_log_malformed',
+            preservedReplay: true,
+        });
+        if (state.kind !== 'failure') {
+            throw new Error('expected failure state');
+        }
+        expect(state.details).toContain('The cached saved-log payload could not be parsed safely.');
     });
 
     it('recovers cleanly from a failure once a later import succeeds', () => {

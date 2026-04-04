@@ -210,6 +210,11 @@ describe('simulation-pipeline fixtures', () => {
     });
 
     for (const manifestPath of SIMULATION_MANIFEST_PATHS) {
+        /**
+         * This shells into the full report CLI twice, so the default 5s test
+         * budget is too tight on loaded Nix worktrees even when the behavior is
+         * correct. Give the integration path an explicit budget instead.
+         */
         it(`replays ${relative(TEST_DATA_ROOT, dirname(manifestPath))} through its real filesystem path`, () => {
             const manifest = readFixtureManifest(manifestPath);
             assertManifestFilesExist(manifestPath, manifest);
@@ -228,7 +233,7 @@ describe('simulation-pipeline fixtures', () => {
             expect(directoryReport.summary.firstEmulatedDivergenceTime).toBe(manifest.expected.firstEmulatedDivergenceTime);
             expect(directoryReport.summary.emulatedDivergenceFrameCount).toBe(manifest.expected.emulatedDivergenceFrameCount);
             expect(pickComparableReportShape(directoryReport)).toEqual(pickComparableReportShape(singleFileReport));
-        });
+        }, 15_000);
     }
 
     it('fails on missing fixture manifests before replay execution', () => {

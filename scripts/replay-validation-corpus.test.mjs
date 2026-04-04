@@ -84,6 +84,11 @@ function withFakeReportScript(scriptSource, callback) {
  * fixtures, and two legacy negatives.
  */
 describe('replay-validation-corpus script', () => {
+    /**
+     * The happy-path corpus run shells through the public report CLI for every
+     * curated fixture, so the default 5s limit is not enough once the suite is
+     * loaded with other integration tests in the same process.
+     */
     it('runs the curated corpus with explicit provenance categories', () => {
         const corpus = runCorpusJson(['--json', CORPUS_CONFIG_PATH]);
 
@@ -225,7 +230,7 @@ describe('replay-validation-corpus script', () => {
         const sharedSourceFixture = corpus.fixtures.find((fixture) => fixture.id === '2026-04-03-shared-source-path');
         expect(sharedSourceFixture.actual.firstOriginalDriftTimeIso).toBeTruthy();
         expect(sharedSourceFixture.actual.firstEmulatedDivergenceTimeIso).toBeTruthy();
-    });
+    }, 20_000);
 
     it('fails fast when provenance metadata is incomplete', () => {
         withCorpusConfig({
