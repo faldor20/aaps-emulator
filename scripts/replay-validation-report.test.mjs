@@ -27,6 +27,13 @@ const SECTION_KEYS = [
 const REPORT_RUNTIME = 'node';
 
 /**
+ * These integration tests exercise the public report CLI, which boots a fresh
+ * vite-node worker on every invocation. Under Bun's default 5s per-test budget,
+ * the multi-invocation cases can time out even when the script is healthy.
+ */
+const CLI_INTEGRATION_TIMEOUT_MS = 15_000;
+
+/**
  * Run the report script through the same Node entrypoint the CLI uses.
  * A built-in process spawn keeps the regression portable across Bun and Vitest
  * without depending on package-manager-installed helpers in the outer checkout.
@@ -214,7 +221,7 @@ describe('replay-validation-report script', () => {
         expect(textReport).toContain('Runtime: validation_only_unsupported');
         expect(textReport).toContain('- original parity: runtime_unsupported');
         expect(textReport).toContain('[legacy_schema_version] Unsupported analysis log schema version: 2. analysis.log v3 is required.');
-    });
+    }, CLI_INTEGRATION_TIMEOUT_MS);
 
     it('surfaces counterfactual stop metadata in json and text output', () => {
         const fixtureText = buildCounterfactualStopFixtureText();
@@ -243,7 +250,7 @@ describe('replay-validation-report script', () => {
             expect(textReport).toContain('stop reason: Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.');
             expect(textReport).toContain('emulated stopped (Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.)');
         });
-    });
+    }, CLI_INTEGRATION_TIMEOUT_MS);
 
     it('accepts ordered directory fixtures and keeps file-path report parity', () => {
         const datedFiles = splitFixtureTextIntoDatedFiles(readFileSync(LOG_PATH, 'utf8'));
@@ -260,7 +267,7 @@ describe('replay-validation-report script', () => {
             expect(fileReport.fixture.kind).toBe('file');
             expect(pickComparableReportShape(directoryReport)).toEqual(pickComparableReportShape(fileReport));
         });
-    });
+    }, CLI_INTEGRATION_TIMEOUT_MS);
 
     it('fails loudly on empty directory fixtures', () => {
         withFixtureDirectory({
@@ -301,5 +308,5 @@ describe('replay-validation-report script', () => {
         expect(stdout).toContain('first original drift:');
         expect(stdout).toContain('[large_original_drift]');
         expect(stdout).toContain('Per-frame drift:');
-    });
+    }, CLI_INTEGRATION_TIMEOUT_MS);
 });
