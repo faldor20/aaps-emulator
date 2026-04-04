@@ -1,5 +1,16 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
+
+import type {
+    ImportedAnalysisSource,
+    ParsedAnalysisLog,
+    ReplayInspectionModel,
+    ReplayValidationFrame,
+    ReplayValidationReport,
+    ReplayValidationSummary,
+    ReplayValidationWarning,
+} from '../src/lib/types';
 
 type OverrideProfile = Partial<{
     target_bg: number;
@@ -20,6 +31,21 @@ type OverrideProfile = Partial<{
     sens: number;
 }>;
 
+type LoadedFixtureInput =
+    | {
+        kind: 'file';
+        resolvedPath: string;
+        logText: string;
+    }
+    | {
+        kind: 'directory';
+        resolvedPath: string;
+        importedSources: ImportedAnalysisSource[];
+    };
+
+type BuildReplayValidationGrading = typeof import('../src/lib/replay/validationGrades').buildReplayValidationGrading;
+type BranchValidationTolerances = typeof import('../src/lib/replay/validationGrades').BRANCH_VALIDATION_TOLERANCES;
+
 const DEFAULT_INSULIN_CONFIG = {
     dia: 9,
     peak: 55,
@@ -27,6 +53,10 @@ const DEFAULT_INSULIN_CONFIG = {
     useCustomPeakTime: false,
     insulinPeakTime: 55,
 };
+
+const FIXTURE_MANIFEST_NAME = 'fixture.json';
+const SUPPORTED_DIRECTORY_SUFFIXES = ['.log', '.jsonl'];
+const LEGACY_SCHEMA_ERROR_PREFIX = 'Unsupported analysis log schema version:';
 
 function parseOverrideStart(value: string): number {
     const numeric = Number(value);
@@ -71,7 +101,14 @@ function parseArgs(argv: string[]): {
             if (!value) {
                 throw new Error('--override-profile requires a value');
             }
-            const parsed = JSON.parse(value);
+
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(value);
+            } catch (error) {
+                throw new Error(`--override-profile must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+            }
+
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                 throw new Error('--override-profile must be a JSON object');
             }
@@ -102,20 +139,223 @@ function parseArgs(argv: string[]): {
     return { fixturePath, overrideStartTime, overrideProfile };
 }
 
+function isSupportedDirectoryDataFile(name: string): boolean {
+    return SUPPORTED_DIRECTORY_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
+function describeDirectoryEntry(entry: { name: string; isDirectory(): boolean }): string {
+    return entry.isDirectory() ? `${entry.name}/` : entry.name;
+}
+
+/**
+ * Load either a single analysis log file or an ordered directory import.
+ *
+ * The directory case stays strict on purpose: future agents need fixture-layout
+ * failures to point at discovery problems immediately instead of silently
+ * skipping files and producing misleading replay output.
+ */
+async function loadFixtureInput(
+    fixturePath: string,
+    createImportedAnalysisSources: (files: ArrayLike<{ name: string; text(): Promise<string> }>) => Promise<ImportedAnalysisSource[]>,
+): Promise<LoadedFixtureInput> {
+    const resolvedPath = resolve(fixturePath);
+
+    let fixtureStat: Awaited<ReturnType<typeof stat>>;
+    try {
+        fixtureStat = await stat(resolvedPath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error(`Fixture path does not exist: ${resolvedPath}`);
+        }
+        throw error;
+    }
+
+    if (fixtureStat.isFile()) {
+        return {
+            kind: 'file',
+            resolvedPath,
+            logText: await readFile(resolvedPath, 'utf8'),
+        };
+    }
+
+    if (!fixtureStat.isDirectory()) {
+        throw new Error(`Fixture path must be a file or directory: ${resolvedPath}`);
+    }
+
+    const entries = await readdir(resolvedPath, { withFileTypes: true });
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    const directoryFiles = [] as typeof entries;
+    const unsupportedEntries: string[] = [];
+
+    for (const entry of entries) {
+        if (entry.isFile() && entry.name === FIXTURE_MANIFEST_NAME) {
+            continue;
+        }
+
+        if (entry.isFile() && isSupportedDirectoryDataFile(entry.name)) {
+            directoryFiles.push(entry);
+            continue;
+        }
+
+        unsupportedEntries.push(describeDirectoryEntry(entry));
+    }
+
+    if (unsupportedEntries.length > 0) {
+        throw new Error(
+            `Fixture directory ${resolvedPath} contains unsupported entries: ${unsupportedEntries.join(', ')}. `
+            + `Only ${FIXTURE_MANIFEST_NAME} and ${SUPPORTED_DIRECTORY_SUFFIXES.join(', ')} files are allowed.`,
+        );
+    }
+
+    if (directoryFiles.length === 0) {
+        throw new Error(`Fixture directory ${resolvedPath} does not contain any ${SUPPORTED_DIRECTORY_SUFFIXES.join(' or ')} files.`);
+    }
+
+    const importedSources = await createImportedAnalysisSources(directoryFiles.map((entry) => ({
+        name: entry.name,
+        text: async () => await readFile(join(resolvedPath, entry.name), 'utf8'),
+    })));
+
+    return {
+        kind: 'directory',
+        resolvedPath,
+        importedSources,
+    };
+}
+
+function isLegacySchemaUnsupportedError(error: unknown): error is Error {
+    return error instanceof Error && error.message.startsWith(LEGACY_SCHEMA_ERROR_PREFIX);
+}
+
+function buildLegacyUnsupportedInspection(message: string): ReplayInspectionModel {
+    const support = {
+        level: 'limited' as const,
+        label: 'limited confidence',
+        summary: 'Legacy-schema logs are reported as validation-only unsupported before replay execution.',
+        reasons: [message],
+    };
+
+    return {
+        support,
+        firstOriginalDrift: {
+            kind: 'original_vs_logged',
+            label: 'Original replay vs logged baseline',
+            status: 'runtime_unsupported',
+            support,
+            reasons: [message],
+            deltas: [],
+        },
+        firstEmulatedDivergence: {
+            kind: 'emulated_vs_original',
+            label: 'Emulated branch vs original branch',
+            status: 'not_run',
+            support,
+            reasons: [],
+            deltas: [],
+        },
+    };
+}
+
+/**
+ * Older schema fixtures are still valuable corpus negatives. Converting the
+ * parser failure into a structured validation report keeps the corpus honest:
+ * the fixture stays visible as unsupported instead of disappearing behind a
+ * hard CLI error.
+ */
+function buildLegacySchemaUnsupportedReport(
+    message: string,
+    buildReplayValidationGrading: BuildReplayValidationGrading,
+    tolerances: BranchValidationTolerances,
+): ReplayValidationReport {
+    const warnings: ReplayValidationWarning[] = [
+        { code: 'runtime_replay_unsupported', message: 'Runtime replay did not execute for this log.' },
+        { code: 'legacy_schema_version', message },
+    ];
+    const summary: ReplayValidationSummary = {
+        totalFrames: 0,
+        loggedFrameCount: 0,
+        originalWithinToleranceCount: 0,
+        originalWithinToleranceRatio: 0,
+        meanAbsBgDelta: 0,
+        meanAbsEventualBgDelta: 0,
+        maxAbsEventualBgDelta: 0,
+        maxAbsCurrentBasalDelta: 0,
+        maxAbsIobDelta: 0,
+        maxAbsRateDelta: 0,
+        maxAbsDurationDelta: 0,
+        maxAbsUnitsDelta: 0,
+        maxAbsVariableSensDelta: 0,
+        parityStatus: 'runtime_unsupported',
+        emulationStatus: 'not_run',
+        emulatedDivergenceFrameCount: 0,
+        warnings,
+    };
+
+    return {
+        fidelity: {
+            level: 'approximate',
+            reasons: [message],
+        },
+        runtime: {
+            mode: 'validation_only_unsupported',
+            unsupportedReasons: [],
+        },
+        tolerances,
+        missingEventClasses: [],
+        frames: [] as ReplayValidationFrame[],
+        sections: {
+            runtimeUnsupported: warnings,
+            runtimeNotes: [],
+            importFidelity: [],
+            checkpointContinuity: [],
+            originalParity: [],
+            emulatedDivergence: [],
+            pumpEnactment: [],
+        },
+        summary,
+        grading: buildReplayValidationGrading('validation_only_unsupported', summary),
+        inspection: buildLegacyUnsupportedInspection(message),
+    };
+}
+
 async function main() {
     const { fixturePath, overrideStartTime, overrideProfile } = parseArgs(process.argv);
 
     console.log = () => {};
     console.warn = () => {};
 
-    const [{ runReplayEmulation }, { buildReplayValidationReport }, { parseLog }] = await Promise.all([
+    const [
+        { runReplayEmulation },
+        { buildReplayValidationReport },
+        { createImportedAnalysisSources, parseAnalysisImport },
+        { parseLog },
+        { BRANCH_VALIDATION_TOLERANCES, buildReplayValidationGrading },
+    ] = await Promise.all([
         import('../src/lib/replay/branch'),
         import('../src/lib/replay/validation'),
+        import('../src/lib/analysisImport'),
         import('../src/lib/readaapslog'),
+        import('../src/lib/replay/validationGrades'),
     ]);
 
-    const logText = await readFile(fixturePath, 'utf8');
-    const parsed = parseLog(logText);
+    const loadedFixture = await loadFixtureInput(fixturePath, createImportedAnalysisSources);
+
+    let parsed: ParsedAnalysisLog;
+    try {
+        parsed = loadedFixture.kind === 'directory'
+            ? parseAnalysisImport(loadedFixture.importedSources)
+            : parseLog(loadedFixture.logText);
+    } catch (error) {
+        if (!isLegacySchemaUnsupportedError(error)) {
+            throw error;
+        }
+
+        process.stdout.write(JSON.stringify(
+            buildLegacySchemaUnsupportedReport(error.message, buildReplayValidationGrading, BRANCH_VALIDATION_TOLERANCES),
+        ));
+        return;
+    }
+
     const results = runReplayEmulation(parsed, DEFAULT_INSULIN_CONFIG, overrideStartTime, overrideProfile);
     const report = buildReplayValidationReport(parsed, results);
     process.stdout.write(JSON.stringify(report));

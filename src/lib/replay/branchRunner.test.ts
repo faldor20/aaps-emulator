@@ -7,7 +7,7 @@ import { parseLog } from '../readaapslog';
 import { branchGlucoseReplayMode } from './glucoseReplay';
 import type { ReplayFrame, ReplayFixedNonLoopEventEntry, ReplayEventProvenance, ReplayRuntimeSeed, ReplayTimeline, ReplayTimelineEntry } from '../types';
 import { buildCanonicalReplayTimeline } from './timeline';
-import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
+import { advanceBranchStateToTime, appendResultEvents, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, deriveBranchStepInput, runBranchFrame, snapshotReplayBranchContext, snapshotReplayStateFootprint } from './branchRunner';
 import { applyFixedEvent } from './sharedState';
 
 function buildSeedCheckpoint(timestamp: number) {
@@ -636,6 +636,88 @@ describe('branch runner', () => {
         expect(footprint.treatmentStoreCounts.bolus + footprint.treatmentStoreCounts.tempBasal).toBe(footprint.treatmentStoreCount);
         expect(footprint.fixedNonLoopEventApplicationCount).toBe(0);
         expect(footprint.glucoseEventApplicationCount).toBe(0);
+    });
+
+    it('captures compact branch context from the frame input and branch history', () => {
+        const currentTime = localTimestamp(6, 30);
+        const frame = buildFrame(currentTime, 0.95);
+        const state = createInitialBranchState(buildSeed());
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+        const context = snapshotReplayBranchContext(state, step);
+
+        expect(context.activeTemp).toEqual({
+            temp: 'absolute',
+            duration: 0,
+            rate: 1.2,
+            minutesrunning: 0,
+        });
+        expect(context.derivedProfile).toMatchObject({
+            current_basal: 1.2,
+            target_bg: 100,
+            min_bg: 90,
+            max_bg: 110,
+            sens: 45,
+            carb_ratio: 9,
+            profile_percentage: 100,
+            temptargetSet: false,
+        });
+        expect(context.recentTreatments).toEqual({
+            latestTreatment: undefined,
+            latestAppliedTreatment: undefined,
+            firstPostSplitEmittedTreatment: undefined,
+            hasEmulatedDosingHistory: false,
+        });
+
+        const serialized = JSON.stringify(context);
+        expect(serialized).not.toContain('sharedState');
+        expect(serialized).not.toContain('glucoseSamples');
+        expect(serialized).not.toContain('basalprofile');
+        expect(serialized).not.toContain('treatmentStore');
+    });
+
+    it('summarizes recent branch treatments without exposing full history arrays', () => {
+        const currentTime = localTimestamp(6, 50);
+        const frame = buildFrame(currentTime, 0.95);
+        const appliedEntry = buildBolusTimelineEntry(currentTime - 300_000);
+        const state = {
+            ...createInitialBranchState(buildSeed({
+                insulin: {
+                    history: [appliedEntry.payload.historyItem],
+                    history24: [],
+                    currentTemp: { temp: 'absolute', duration: 0, rate: 0.95, minutesrunning: 0 },
+                },
+            })),
+            appliedTreatments: [appliedEntry],
+            firstPostSplitEmittedTreatment: {
+                type: 'temp_basal' as const,
+                timestamp: currentTime,
+                rate: 1.3,
+                duration: 30,
+            },
+            hasEmulatedDosingHistory: true,
+        };
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'emulated');
+        const context = snapshotReplayBranchContext(state, step);
+
+        expect(context.recentTreatments).toEqual({
+            latestTreatment: {
+                type: 'bolus',
+                timestamp: currentTime - 300_000,
+                amount: 0.4,
+            },
+            latestAppliedTreatment: {
+                type: 'bolus',
+                timestamp: currentTime - 300_000,
+                amount: 0.4,
+            },
+            firstPostSplitEmittedTreatment: {
+                type: 'temp_basal',
+                timestamp: currentTime,
+                rate: 1.3,
+                duration: 30,
+            },
+            hasEmulatedDosingHistory: true,
+        });
     });
 
     it('applies shared fixed and glucose events before deriving later frame inputs', () => {

@@ -1,10 +1,10 @@
 import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseState } from './glucoseReplay';
 import { buildReplayValidationReport } from './validation';
 import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
-import { advanceBranchStateToTime, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, runBranchFrame, shouldContinueOverride, snapshotReplayStateFootprint } from './branchRunner';
+import { advanceBranchStateToTime, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, findOverrideConflictFields, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
 import { materializeProfileFromSeed } from './sharedState';
 import { mergeReplayHistorySorted } from '../replayHistory';
-import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayRuntimeSeed, ReplayValidationReport } from '../types';
+import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayCounterfactualStop, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayRuntimeSeed, ReplayValidationReport } from '../types';
 import { convertBgToDisplayUnits, isMmolUnits } from '../units';
 
 /**
@@ -176,6 +176,25 @@ function hasProfileOverrideDifference(profile: AutoISFProfile, overrideProfile: 
 }
 
 /**
+ * Reuses one compact stop payload across diagnostics, validation, inspection, and CLI
+ * output so every surface explains the same boundary with the same fields.
+ */
+function buildCounterfactualStop(frame: ReplayFrame, conflictingFields: readonly string[]): ReplayCounterfactualStop {
+    const normalizedFields = Array.from(new Set(conflictingFields)).sort();
+    const fieldLabel = normalizedFields.join(', ');
+    const pluralSuffix = normalizedFields.length === 1 ? '' : 's';
+
+    return {
+        status: 'stopped',
+        time: frame.input.currentTime,
+        timeIso: new Date(frame.input.currentTime).toISOString(),
+        reason: 'logged_profile_override_conflict',
+        message: `Counterfactual replay stopped because logged profile changed beneath overridden field${pluralSuffix}: ${fieldLabel}.`,
+        conflictingFields: normalizedFields,
+    };
+}
+
+/**
  * Chooses between exact-parity replay and counterfactual replay based on actual input
  * divergence after the split point, not merely on the presence of an override object.
  */
@@ -193,17 +212,17 @@ function resolveReplayExecutionMode(parsedLog: ParsedAnalysisLog, splitTime: num
             continue;
         }
 
-        if (overrideEnabled) {
-            overrideEnabled = shouldContinueOverride(previousFrame?.input, frame.input, overrideProfile);
+        if (hasProfileOverrideDifference(frame.input.profile, overrideProfile)) {
+            return 'counterfactual';
+        }
+
+        if (overrideEnabled && findOverrideConflictFields(previousFrame?.input, frame.input, overrideProfile).length > 0) {
+            overrideEnabled = false;
         }
 
         if (!overrideEnabled) {
             previousFrame = frame;
             continue;
-        }
-
-        if (hasProfileOverrideDifference(frame.input.profile, overrideProfile)) {
-            return 'counterfactual';
         }
 
         previousFrame = frame;
@@ -265,6 +284,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
     let postSplitOriginalToEmulatedSyncCount = 0;
     let originalPostSplitLoggedLoopDosingApplicationCount = 0;
     let emulatedPostSplitLoggedLoopDosingApplicationCount = 0;
+    let counterfactualStop: ReplayCounterfactualStop | undefined;
 
     for (let frameIndex = 0; frameIndex < firstReplayIndex; frameIndex += 1) {
         const frame = parsedLog.frames[frameIndex];
@@ -297,8 +317,16 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             splitCloneCount += 1;
         }
 
+        let stopAtCurrentFrame = false;
         if (splitActivated && overrideEnabled) {
-            overrideEnabled = shouldContinueOverride(previousFrame?.input, frame.input, overrideProfile);
+            const conflictingFields = findOverrideConflictFields(previousFrame?.input, frame.input, overrideProfile);
+            if (conflictingFields.length > 0) {
+                overrideEnabled = false;
+                if (executionMode === 'counterfactual') {
+                    counterfactualStop ??= buildCounterfactualStop(frame, conflictingFields);
+                    stopAtCurrentFrame = true;
+                }
+            }
         }
 
         const policy = resolveExecutionPolicy(executionMode, overrideEnabled);
@@ -330,7 +358,8 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
 
         let emulatedBranch = undefined;
         let emulatedBranchExecuted = false;
-        if (splitActivated && reachedSplitFrame) {
+        let emulatedContext: typeof originalFrame.context | undefined = undefined;
+        if (splitActivated && reachedSplitFrame && !stopAtCurrentFrame && !counterfactualStop) {
             const glucoseStateOverride = policy.shouldApplyOverride
                 ? deriveReplayGlucoseStatus(
                     projectBgReplay(emulatedState.glucoseState, {
@@ -360,6 +389,7 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
             });
             emulatedBranchExecuted = true;
             emulatedState = emulatedFrame.state;
+            emulatedContext = emulatedFrame.context;
             emulatedPostSplitLoggedLoopDosingApplicationCount = emulatedState.loggedLoopDosingApplicationCount;
             emulatedState = {
                 ...emulatedState,
@@ -419,7 +449,10 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 executionMode,
                 originalState: snapshotReplayStateFootprint(originalState),
                 emulatedState: snapshotReplayStateFootprint(emulatedState),
+                originalContext: originalFrame.context,
+                emulatedContext,
                 emulatedBranchExecuted,
+                counterfactualStop,
                 emulatedHistoryGrowthCount: Math.max(0, emulatedState.treatmentStore.length - originalState.treatmentStore.length),
                 originalEffectiveBasalRate: ogBranch.effectiveBasalRate,
                 emulatedEffectiveBasalRate: adjustedEmulatedBranch?.effectiveBasalRate,

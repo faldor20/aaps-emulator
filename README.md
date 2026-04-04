@@ -26,6 +26,38 @@ This emulator now imports only AndroidAPS `analysis.log` exports.
 ## Sample fixture
 For parser development and regression testing, see the schema-v3 sample at `src/lib/fixtures/analysis-log.sample.jsonl`.
 
+## Local-first browser workflow
+
+The supported operator path stays local-first. Import logs in the browser, inspect the top-level **Replay status** card, and use saved-log reloads from IndexedDB to keep iterating without any backend service.
+
+- Import `analysis.log` directly, or import/export zips that contain it.
+- Watch the top-level replay card for runtime mode, grouped warning sections, original parity, and counterfactual status.
+- Reload previously imported logs from the landing page to confirm the saved-log path still rehydrates the same replay contract.
+- If a saved log is stale or malformed, the reload must fail loudly, keep the previous replay mounted, and tell you to re-import the original `analysis.log` instead of silently clearing the UI.
+- If the log only supports validation, the replay card must stay visible as a validation-only downgrade with grouped warning sections; it must not pretend exact parity ran.
+
+This repo deliberately does **not** ship a repo-owned Playwright/browser harness for that workflow yet. The owned contract today is the local import/reload/status surface plus the focused import-state regression tests that prove stale-cache rejection, validation-only downgrade handling, and preserved replay state.
+
+## Curated replay corpus
+
+When you are inside `nix develop`, the repo-owned replay workflow commands are:
+
+```bash
+pnpm run replay:report
+pnpm run replay:corpus
+pnpm run perf:replay
+pnpm run perf:replay:check
+pnpm run replay:workflow:check
+```
+
+If you are not already in the dev shell, prefix the same commands with `nix develop -c`.
+
+- `replay:report` runs the single-fixture report against `test-data/analysis-v3.log`. Append CLI flags after `--`, for example `pnpm run replay:report -- --json`.
+- `replay:corpus` grades the curated fixture set from `test-data/replay-validation-corpus.json` using the public replay-report JSON contract.
+- `perf:replay` refreshes the measured replay baseline payload for the current machine.
+- `perf:replay:check` compares the current machine against the checked-in replay perf baseline.
+- `replay:workflow:check` is the supported local gate. It runs the rooted Vitest wrapper, the curated corpus grade, and the replay perf check from the active physical worktree so you do not need to hand-pin `--root` or worry about sibling-checkout drift.
+
 ## Developing
 **This project uses pnpm not npm, ensure you have it installed** 
 Once you've created a project and installed dependencies with `pnpm install` start a development server:

@@ -90,13 +90,18 @@ describe('iobOverride', () => {
         const delta = buildIobDelta(current, baseline);
         const merged = applyIobDelta(step.iobData, delta);
 
-        expect(merged[0].iob).toBeGreaterThan(step.iobData[0].iob);
+        // The merge invariant is additive, not "strictly larger". When the baseline iob is
+        // neutral the merged value can land exactly on the projected delta boundary.
+        expect(merged[0].iob).toBeCloseTo(step.iobData[0].iob + delta[0].iob, 6);
         expect(merged[0].activity).toBeCloseTo(step.iobData[0].activity + delta[0].activity);
         expect(merged[0].iobWithZeroTemp?.iob).toBeTypeOf('number');
         expect(merged[0].iobWithZeroTemp?.activity).toBeTypeOf('number');
         expect(merged.every((item) => Number.isFinite(item.iobWithZeroTemp?.iob))).toBe(true);
         expect(merged.every((item) => Number.isFinite(item.iobWithZeroTemp?.activity))).toBe(true);
-        expect(merged[0].iobWithZeroTemp?.iob).toBeGreaterThan(step.iobData[0].iobWithZeroTemp?.iob ?? 0);
+        expect(merged[0].iobWithZeroTemp?.iob).toBeCloseTo(
+            (step.iobData[0].iobWithZeroTemp?.iob ?? 0) + (delta[0].iobWithZeroTemp?.iob ?? 0),
+            6,
+        );
         expect(merged[0].iobWithZeroTemp?.activity).toBeCloseTo(
             (step.iobData[0].iobWithZeroTemp?.activity ?? 0) + (delta[0].iobWithZeroTemp?.activity ?? 0)
         );

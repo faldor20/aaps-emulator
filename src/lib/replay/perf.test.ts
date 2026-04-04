@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import multiStepDivergenceLog from '../fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import seededExactLog from '../fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
+import realAnalysisV3Log from '../../../test-data/analysis-v3.log?raw';
 import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport } from './validation';
@@ -17,7 +18,7 @@ const insulinConfig = {
 
 describe('replay performance and growth guards', () => {
     it('keeps replay state growth bounded for exact-v3 fixtures', () => {
-        const fixtures = [seededExactLog];
+        const fixtures = [seededExactLog, realAnalysisV3Log];
 
         fixtures.forEach((fixture) => {
             const parsed = parseLog(fixture);
@@ -32,6 +33,19 @@ describe('replay performance and growth guards', () => {
             expect(growth.maxOriginalGlucoseSampleCount).toBeLessThanOrEqual(parsed.frames.length + 1);
             expect(report.summary.parityStatus).not.toBe('runtime_unsupported');
         });
+    });
+
+    it('keeps branch-local diagnostics compact enough for bounded-growth checks', () => {
+        const parsed = parseLog(seededExactLog);
+        const results = runReplayEmulation(parsed, insulinConfig);
+        const serialized = JSON.stringify(results[0].diagnostics);
+
+        expect(results[0].diagnostics?.originalContext).toBeDefined();
+        expect(serialized).not.toContain('"sharedState":');
+        expect(serialized).not.toContain('"glucoseSamples":');
+        expect(serialized).not.toContain('"basalprofile":');
+        expect(serialized).not.toContain('"treatmentStore":');
+        expect(serialized).not.toContain('"appliedTreatments":');
     });
 
     it('counts only actual emulated branch execution in override scenarios', () => {

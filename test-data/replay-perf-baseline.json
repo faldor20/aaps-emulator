@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-03-14T08:25:20.473Z",
+  "generatedAt": "2026-04-04T00:08:15.004Z",
   "warmupIterations": 3,
   "measurementIterations": 11,
   "sampleBatchCount": 9,
@@ -13,11 +13,31 @@
   },
   "scenarios": [
     {
+      "name": "analysis-v3-real",
+      "frameCount": 10,
+      "sampleBatchCount": 9,
+      "replayMedianMs": 955.9352429999999,
+      "validationMedianMs": 0.7251569999989442,
+      "stateGrowth": {
+        "frameCount": 10,
+        "executedEmulatedFrameCount": 0,
+        "maxOriginalTreatmentStoreCount": 67,
+        "maxEmulatedTreatmentStoreCount": 61,
+        "maxOriginalAppliedTreatmentCount": 6,
+        "maxEmulatedAppliedTreatmentCount": 0,
+        "maxOriginalValidationCount": 10,
+        "maxEmulatedValidationCount": 0,
+        "maxOriginalGlucoseSampleCount": 10,
+        "maxEmulatedGlucoseSampleCount": 1,
+        "maxEmulatedHistoryGrowthCount": 0
+      }
+    },
+    {
       "name": "seeded-exact",
       "frameCount": 1,
       "sampleBatchCount": 9,
-      "replayMedianMs": 41.71024599999964,
-      "validationMedianMs": 0.1426539999997658,
+      "replayMedianMs": 22.572089999999662,
+      "validationMedianMs": 0.4887990000006539,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 0,
@@ -36,8 +56,8 @@
       "name": "seeded-override",
       "frameCount": 1,
       "sampleBatchCount": 9,
-      "replayMedianMs": 73.45400800000016,
-      "validationMedianMs": 0.16778299999987212,
+      "replayMedianMs": 43.22405300000173,
+      "validationMedianMs": 0.7134659999992436,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 1,
@@ -56,8 +76,8 @@
       "name": "temp-basal-exact",
       "frameCount": 1,
       "sampleBatchCount": 9,
-      "replayMedianMs": 33.68899099999999,
-      "validationMedianMs": 0.08892800000012357,
+      "replayMedianMs": 19.483738999999332,
+      "validationMedianMs": 0.25344500000210246,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 0,
@@ -76,8 +96,8 @@
       "name": "temp-basal-override",
       "frameCount": 1,
       "sampleBatchCount": 9,
-      "replayMedianMs": 61.437683999999535,
-      "validationMedianMs": 0.14411500000005617,
+      "replayMedianMs": 37.34265099999902,
+      "validationMedianMs": 0.47151599999779137,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 1,
@@ -96,8 +116,8 @@
       "name": "partial-seed-validation-only",
       "frameCount": 1,
       "sampleBatchCount": 1800,
-      "replayMedianMs": 0.9247299999997267,
-      "validationMedianMs": 8.814809999999852,
+      "replayMedianMs": 1.0822269999989658,
+      "validationMedianMs": 23.81970100000035,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 0,
@@ -116,8 +136,8 @@
       "name": "determine-only-validation-only",
       "frameCount": 1,
       "sampleBatchCount": 1800,
-      "replayMedianMs": 0.9049319999994623,
-      "validationMedianMs": 18.064714000000095,
+      "replayMedianMs": 0.9258259999987786,
+      "validationMedianMs": 36.07902800000011,
       "stateGrowth": {
         "frameCount": 1,
         "executedEmulatedFrameCount": 0,

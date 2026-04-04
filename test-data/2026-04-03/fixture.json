@@ -1,0 +1,28 @@
+{
+  "id": "2026-04-03",
+  "description": "Shared-source dated directory path proof derived from analysis-v3.log for path-based regression coverage.",
+  "inputPath": ".",
+  "files": [
+    "2026-03-16.00.analysis.log",
+    "2026-03-16.01.analysis.log"
+  ],
+  "comparisonSourcePath": "../analysis-v3.log",
+  "provenance": {
+    "kind": "shared_source",
+    "label": "Shared-source dated directory path proof derived from analysis-v3.log",
+    "sharedSourcePath": "../analysis-v3.log",
+    "countsTowardIndependentRealCoverage": false
+  },
+  "overrideStartTime": 1773702288068,
+  "overrideProfile": {
+    "sens": 38
+  },
+  "expected": {
+    "runtimeMode": "exact_replay_supported",
+    "parityStatus": "drift_detected",
+    "emulationStatus": "diverged_from_original",
+    "firstOriginalDriftTime": 1773702288068,
+    "firstEmulatedDivergenceTime": 1773702589010,
+    "emulatedDivergenceFrameCount": 9
+  }
+}

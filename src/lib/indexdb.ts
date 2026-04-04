@@ -1,5 +1,6 @@
 import { joinImportedAnalysisSources } from './analysisImport';
-import type { ImportedAnalysisSource } from './types';
+import { rehydrateParsedLog } from './readaapslog';
+import type { ImportedAnalysisSource, ParsedAnalysisLog } from './types';
 
 type LogEntry = {
     name: string;
@@ -17,6 +18,45 @@ type LoadedLog = {
     content: string;
     rawContent?: string;
     sources: ImportedAnalysisSource[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Cached parsed logs can survive app upgrades, so reload only trusts snapshots
+ * that still look like a full parsed replay payload before rehydrating runtime
+ * support. Everything else is treated as a stale cache that must be re-imported.
+ */
+export function rehydrateSavedLogContent(content: string): ParsedAnalysisLog {
+    let parsed: unknown;
+
+    try {
+        parsed = JSON.parse(content);
+    } catch (error) {
+        throw new Error('Saved log payload is malformed. Re-import the original analysis.log.');
+    }
+
+    if (!isRecord(parsed)
+        || parsed.schemaVersion !== 3
+        || !Array.isArray(parsed.frames)
+        || !Array.isArray(parsed.steps)
+        || !Array.isArray(parsed.bolusData)
+        || !Array.isArray(parsed.logicalRanges)
+        || !Array.isArray(parsed.supportedRanges)
+        || !Array.isArray(parsed.canonicalEvents)
+        || !Array.isArray(parsed.loopEvents)
+        || !Array.isArray(parsed.fixedEvents)
+        || !Array.isArray(parsed.glucoseEvents)
+        || !Array.isArray(parsed.pumpEnactEvents)
+        || !Array.isArray(parsed.diagnostics)
+        || !isRecord(parsed.fidelitySummary)
+    ) {
+        throw new Error('Saved log cache is stale. Re-import the original analysis.log.');
+    }
+
+    return rehydrateParsedLog(parsed as ParsedAnalysisLog);
 }
 
 function normalizeLogEntry(log: LogEntry): LogEntry {
@@ -47,7 +87,7 @@ class LogDatabase {
     async initialize(): Promise<void> {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(this.dbName, this.version);
-            
+
             request.onerror = (event) => {
                 console.error("IndexedDB error:", event);
                 reject(event);
@@ -73,7 +113,7 @@ class LogDatabase {
 
     async getAllLogNames(): Promise<LogMetadata[]> {
         if (!this.db) throw new Error('Database not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const transaction = this.db!.transaction([this.storeName], 'readonly');
             const store = transaction.objectStore(this.storeName);
@@ -83,7 +123,7 @@ class LogDatabase {
                 const names = request.result.map(name => ({ name: name as string }));
                 resolve(names);
             };
-            request.onerror = () => reject({error:request.error,msg:"Error getting all log names"});
+            request.onerror = () => reject({ error: request.error, msg: "Error getting all log names" });
         });
     }
 
@@ -102,7 +142,7 @@ class LogDatabase {
                     reject(new Error('Log not found'));
                 }
             };
-            request.onerror = () => reject({error:request.error,msg:"Error getting log"});
+            request.onerror = () => reject({ error: request.error, msg: "Error getting log" });
         });
     }
 
@@ -135,7 +175,7 @@ class LogDatabase {
         if (!this.db) throw new Error('Database not initialized');
 
         const currentLogs = await this.getAllLogNames();
-        
+
         if (currentLogs.length >= this.maxLogs) {
             // Remove oldest logs to maintain max limit
             const logsToRemove = currentLogs.slice(0, currentLogs.length - this.maxLogs + 1);
@@ -145,10 +185,10 @@ class LogDatabase {
         return new Promise((resolve, reject) => {
             const transaction = this.db!.transaction([this.storeName], 'readwrite');
             const store = transaction.objectStore(this.storeName);
-            const request = store.put(normalizeLogEntry(log));
+            store.put(normalizeLogEntry(log));
 
             transaction.oncomplete = () => resolve();
-            transaction.onerror = () => reject({error:transaction.error,msg:"Error adding log"});
+            transaction.onerror = () => reject({ error: transaction.error, msg: "Error adding log" });
         });
     }
 
@@ -164,7 +204,7 @@ class LogDatabase {
             });
 
             transaction.oncomplete = () => resolve();
-            transaction.onerror = () => reject({error:transaction.error,msg:"Error deleting logs"});
+            transaction.onerror = () => reject({ error: transaction.error, msg: "Error deleting logs" });
         });
     }
 

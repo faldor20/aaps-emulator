@@ -79,6 +79,53 @@ function cloneParsedWithExtraFrame(logText: string, minutesLater: number) {
     };
 }
 
+function cloneParsedWithFrameSequence(
+    logText: string,
+    nextFrames: Array<{
+        minutesLater: number;
+        glucoseDelta?: number;
+        profilePatch?: Partial<ParsedAnalysisLog['frames'][number]['input']['profile']>;
+    }>,
+) {
+    const parsed = parseLog(logText);
+    const first = parsed.frames[0];
+    const frames = [
+        first,
+        ...nextFrames.map(({ minutesLater, glucoseDelta, profilePatch }, index) => {
+            const nextTime = first.input.currentTime + (minutesLater * 60_000);
+            const nextDelta = glucoseDelta ?? ((index + 1) * 4);
+            const nextGlucose = first.input.glucoseStatus.glucose + nextDelta;
+
+            return {
+                ...first,
+                timestamp: nextTime,
+                input: {
+                    ...first.input,
+                    currentTime: nextTime,
+                    glucoseStatus: {
+                        ...first.input.glucoseStatus,
+                        glucose: nextGlucose,
+                        delta: nextDelta,
+                        short_avgdelta: nextDelta,
+                        long_avgdelta: nextDelta,
+                        date: nextTime,
+                    },
+                    profile: {
+                        ...first.input.profile,
+                        ...profilePatch,
+                    },
+                },
+            };
+        }),
+    ];
+
+    return {
+        ...parsed,
+        frames,
+        steps: frames.map((frame) => frame.input),
+    };
+}
+
 function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: number): ParsedAnalysisLog {
     if (parsed.replayRuntime.mode !== 'exact_replay_supported') {
         throw new Error('expected exact replay support');
@@ -306,6 +353,8 @@ describe('runReplayEmulation', () => {
 
         expect(results[0].emulated).toBeUndefined();
         expect(results[0].og.insulin.iob).toBeGreaterThan(0);
+        expect(results[0].diagnostics?.originalContext).toBeDefined();
+        expect(results[0].diagnostics?.emulatedContext).toBeUndefined();
     });
 
     it('keeps no-divergence replay aligned when override does not change sensitivity', () => {
@@ -315,6 +364,34 @@ describe('runReplayEmulation', () => {
         expect(results[1].emulated).toBeDefined();
         expect(results[1].derived?.bgOffset ?? 0).toBeCloseTo(0, 6);
         expect(results[1].emulated?.bg).toBeCloseTo(results[1].derived?.emulatedBg ?? 0, 6);
+        expect(results.every((result) => result.diagnostics?.counterfactualStop === undefined)).toBe(true);
+    });
+
+    it('stops counterfactual replay at the first logged override conflict and keeps original rows intact', () => {
+        const parsed = cloneParsedWithFrameSequence(tempBasalLog, [
+            { minutesLater: 5 },
+            { minutesLater: 10, profilePatch: { sens: 44 } },
+            { minutesLater: 15, profilePatch: { sens: 44 } },
+        ]);
+        const results = runReplayEmulation(parsed, insulinConfig, parsed.frames[0].input.currentTime, { sens: 38 });
+        const stopRow = results[2];
+        const postStopRow = results[3];
+
+        expect(results[1].emulated).toBeDefined();
+        expect(stopRow.og).toBeDefined();
+        expect(stopRow.logged).toBeDefined();
+        expect(stopRow.emulated).toBeUndefined();
+        expect(stopRow.derived).toBeUndefined();
+        expect(stopRow.diagnostics?.counterfactualStop).toMatchObject({
+            status: 'stopped',
+            reason: 'logged_profile_override_conflict',
+            conflictingFields: ['sens'],
+        });
+        expect(stopRow.diagnostics?.counterfactualStop?.time).toBe(parsed.frames[2].input.currentTime);
+        expect(postStopRow.emulated).toBeUndefined();
+        expect(postStopRow.derived).toBeUndefined();
+        expect(postStopRow.logged?.currentTime.getTime()).toBe(parsed.frames[3].input.currentTime);
+        expect(postStopRow.diagnostics?.counterfactualStop?.time).toBe(parsed.frames[2].input.currentTime);
     });
 
     it('exposes original validation separately from emulated divergence analysis', () => {
@@ -337,10 +414,33 @@ describe('runReplayEmulation', () => {
         expect(first.diagnostics?.emulatedBranchExecuted).toBe(true);
         expect(first.diagnostics?.originalState).toBeDefined();
         expect(first.diagnostics?.emulatedState).toBeDefined();
+        expect(first.diagnostics?.originalContext).toMatchObject({
+            derivedProfile: {
+                current_basal: expect.any(Number),
+                target_bg: expect.any(Number),
+                sens: expect.any(Number),
+            },
+            activeTemp: {
+                rate: expect.any(Number),
+                duration: expect.any(Number),
+            },
+        });
+        expect(first.diagnostics?.emulatedContext).toMatchObject({
+            recentTreatments: {
+                hasEmulatedDosingHistory: expect.any(Boolean),
+            },
+        });
         expect(first.diagnostics?.originalEffectiveBasalRate).toBeDefined();
         expect(first.diagnostics?.emulatedEffectiveBasalRate).toBeDefined();
         expect((first.diagnostics?.emulatedState.treatmentStoreCounts.bolus ?? 0) + (first.diagnostics?.emulatedState.treatmentStoreCounts.tempBasal ?? 0)).toBe(first.diagnostics?.emulatedState.treatmentStoreCount);
         expect(first.diagnostics?.emulatedState.firstPostSplitEmittedTreatment).toBeDefined();
+
+        const serialized = JSON.stringify(first.diagnostics);
+        expect(serialized).not.toContain('"sharedState":');
+        expect(serialized).not.toContain('"glucoseSamples":');
+        expect(serialized).not.toContain('"basalprofile":');
+        expect(serialized).not.toContain('"treatmentStore":');
+        expect(serialized).not.toContain('"appliedTreatments":');
     });
 
     it('reports counterfactual mode when post-split inputs diverge', () => {
