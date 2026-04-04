@@ -877,7 +877,7 @@ describe('branch runner', () => {
             },
         }));
 
-        expect(state.sharedState.glucoseSamples.at(-1)?.noise).toBeUndefined();
+        expect(state.sharedState.glucoseSamples.at(-1)?.noise).toBe(0);
 
         const synced = syncBranchGlucoseStateFromShared(
             state.glucoseState,

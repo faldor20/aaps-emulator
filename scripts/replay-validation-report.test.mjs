@@ -188,10 +188,11 @@ describe('replay-validation-report script', () => {
             new Date(report.summary.firstOriginalDriftTime).toISOString(),
         );
         expect(report.inspection.support.level).toBe('guarded');
-        expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
+        expect(report.inspection.firstOriginalDrift.label).toBe('Replay vs logged baseline');
         expect(report.inspection.firstOriginalDrift.timeIso).toBe(report.summary.firstOriginalDriftTimeIso);
         expect(report.summary.maxAbsCurrentBasalDelta).toBe(0);
         expect(report.inspection.firstOriginalDrift.explanation.comparisons.originalVsLogged.deltas).toEqual([
+            expect.objectContaining({ field: 'bg' }),
             expect.objectContaining({ field: 'eventualBG' }),
             expect.objectContaining({ field: 'iob' }),
         ]);
@@ -220,7 +221,7 @@ describe('replay-validation-report script', () => {
             expect.objectContaining({ code: 'legacy_schema_version' }),
         ]));
         expect(textReport).toContain('Runtime: validation_only_unsupported');
-        expect(textReport).toContain('- original parity: runtime_unsupported');
+        expect(textReport).toContain('- replay parity: runtime_unsupported');
         expect(textReport).toContain('[legacy_schema_version] Unsupported analysis log schema version: 2. analysis.log v3 is required.');
     }, CLI_INTEGRATION_TIMEOUT_MS);
 
@@ -248,8 +249,8 @@ describe('replay-validation-report script', () => {
             expect(jsonReport.frames.some((frame) => frame.counterfactualStop?.reason === 'logged_profile_override_conflict')).toBe(true);
             expect(textReport).toContain('emulation status: stopped_by_override_conflict');
             expect(textReport).toContain('counterfactual stop:');
-            expect(textReport).toContain('stop reason: Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.');
-            expect(textReport).toContain('emulated stopped (Counterfactual replay stopped because logged profile changed beneath overridden field: target_bg.)');
+            expect(textReport).toContain('stop reason: Counterfactual emulation stopped because logged profile changed beneath overridden field: target_bg.');
+            expect(textReport).toContain('emulation stopped (Counterfactual emulation stopped because logged profile changed beneath overridden field: target_bg.)');
         });
     }, CLI_INTEGRATION_TIMEOUT_MS);
 
@@ -302,11 +303,11 @@ describe('replay-validation-report script', () => {
         expect(stdout).toContain('Grade source: shared_validation_thresholds');
         expect(stdout).toContain('Frame localization: guarded confidence');
         expect(stdout).toContain('First-drift inspection:');
-        expect(stdout).toContain('Original replay vs logged baseline: drift detected');
-        expect(stdout).toContain('Emulated branch vs original branch: not run');
+        expect(stdout).toContain('Replay vs logged baseline: drift detected');
+        expect(stdout).toContain('Emulation vs replay: not run');
         expect(stdout).toContain('Runtime notes:');
-        expect(stdout).toContain('Original parity:');
-        expect(stdout).toContain('first original drift:');
+        expect(stdout).toContain('Replay parity:');
+        expect(stdout).toContain('first replay drift:');
         expect(stdout).toContain('[large_original_drift]');
         expect(stdout).toContain('Per-frame drift:');
     }, CLI_INTEGRATION_TIMEOUT_MS);

@@ -185,7 +185,7 @@ function createOverlaySeries(comparison: PredictionComparison): SeriesOption[] {
             .filter((family) => family.points.length > 0)
             .map((family, index) => ({
                 id: seriesId(comparison.timestamp, branchData.mode, family.key),
-                name: `${family.label} Prediction (${branchData.mode === 'original' ? 'Original' : 'Emulated'})`,
+                name: `${family.label} Prediction (${branchData.mode === 'original' ? 'Replay' : 'Emulation'})`,
                 datasetId: datasetId(comparison.timestamp, branchData.mode, family.key),
                 type: 'line',
                 color: family.color,

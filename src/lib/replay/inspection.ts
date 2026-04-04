@@ -19,8 +19,8 @@ import type {
 } from '../types';
 
 const COMPARISON_LABELS: Record<ReplayInspectionComparisonKind, string> = {
-    original_vs_logged: 'Original replay vs logged baseline',
-    emulated_vs_original: 'Emulated branch vs original branch',
+    original_vs_logged: 'Replay vs logged baseline',
+    emulated_vs_original: 'Emulation vs replay',
 };
 
 const DELTA_FIELD_ORDER: (keyof BranchValidationDelta)[] = [

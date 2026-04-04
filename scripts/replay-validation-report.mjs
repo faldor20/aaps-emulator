@@ -11,8 +11,8 @@ const VALIDATION_SECTION_LABELS = {
     runtimeNotes: 'Runtime notes',
     importFidelity: 'Import fidelity',
     checkpointContinuity: 'Checkpoint continuity',
-    originalParity: 'Original parity',
-    emulatedDivergence: 'Emulated divergence',
+    originalParity: 'Replay parity',
+    emulatedDivergence: 'Emulation divergence',
     pumpEnactment: 'Pump enactment',
 };
 
@@ -242,13 +242,13 @@ function printTextReport(report, fixturePath, fixtureKind) {
 
     lines.push(`Missing event classes: ${report.missingEventClasses.length > 0 ? report.missingEventClasses.join(', ') : 'none'}`);
     lines.push('Aggregate metrics:');
-    lines.push(`- logged frames within tolerance: ${report.summary.originalWithinToleranceCount}/${report.summary.loggedFrameCount}`);
-    lines.push(`- original parity: ${report.summary.parityStatus}`);
+    lines.push(`- replay frames within tolerance: ${report.summary.originalWithinToleranceCount}/${report.summary.loggedFrameCount}`);
+    lines.push(`- replay parity: ${report.summary.parityStatus}`);
     lines.push(`- mean eventual BG drift: ${round(report.summary.meanAbsEventualBgDelta)}`);
     lines.push(`- max eventual BG drift: ${round(report.summary.maxAbsEventualBgDelta)}`);
     lines.push(`- max rate drift: ${round(report.summary.maxAbsRateDelta)}`);
     lines.push(`- emulation status: ${report.summary.emulationStatus}`);
-    lines.push(`- emulated divergence frames: ${report.summary.emulatedDivergenceFrameCount}`);
+    lines.push(`- emulation divergence frames: ${report.summary.emulatedDivergenceFrameCount}`);
 
     if (report.summary.counterfactualStop) {
         lines.push(`- counterfactual stop: ${report.summary.counterfactualStop.timeIso}`);
@@ -256,11 +256,11 @@ function printTextReport(report, fixturePath, fixtureKind) {
     }
 
     if (report.summary.firstOriginalDriftTime !== undefined) {
-        lines.push(`- first original drift: ${formatValidationTime(report.summary.firstOriginalDriftTime)}`);
+        lines.push(`- first replay drift: ${formatValidationTime(report.summary.firstOriginalDriftTime)}`);
     }
 
     if (report.summary.firstEmulatedDivergenceTime !== undefined) {
-        lines.push(`- first emulated divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
+        lines.push(`- first emulation divergence: ${formatValidationTime(report.summary.firstEmulatedDivergenceTime)}`);
     }
 
     lines.push('First-drift inspection:');
@@ -285,13 +285,13 @@ function printTextReport(report, fixturePath, fixtureKind) {
         const original = frame.originalVsLogged;
         const emulated = frame.emulatedVsOriginal;
         const originalText = original?.hasReference
-            ? (original.matched ? 'original ok' : `original drift ${JSON.stringify(original.deltas)}`)
-            : 'original n/a';
+            ? (original.matched ? 'replay ok' : `replay drift ${JSON.stringify(original.deltas)}`)
+            : 'replay n/a';
         const emulatedText = frame.counterfactualStop
-            ? `emulated stopped (${frame.counterfactualStop.message})`
+            ? `emulation stopped (${frame.counterfactualStop.message})`
             : emulated
-                ? (emulated.matched ? 'emulated aligned' : `emulated diverged ${JSON.stringify(emulated.deltas)}`)
-                : 'emulated n/a';
+                ? (emulated.matched ? 'emulation aligned' : `emulation diverged ${JSON.stringify(emulated.deltas)}`)
+                : 'emulation n/a';
         lines.push(`- ${time}: ${originalText}; ${emulatedText}`);
     }
 

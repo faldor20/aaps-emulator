@@ -137,9 +137,9 @@ export function formatReplayInspectionStatus(
         case 'not_run':
             return 'Emulation not run';
         case 'aligned':
-            return 'Aligned with original';
+            return 'Aligned with replay';
         case 'diverged':
-            return 'Diverged from original';
+            return 'Diverged from replay';
         case 'stopped':
             return 'Stopped at override conflict';
     }
@@ -154,18 +154,18 @@ function summarizeInspectionEvent(
         case 'no_logged_reference':
             return 'No logged determine-basal result was available for this comparison.';
         case 'within_tolerance':
-            return 'Original replay stayed within tolerance for every inspectable logged frame.';
+            return 'Replay stayed within tolerance for every inspectable logged frame.';
         case 'drift_detected':
             return 'First logged-baseline drift frame is available for detailed inspection.';
         case 'not_run':
             return 'Counterfactual emulation did not execute for this replay.';
         case 'aligned':
-            return 'Counterfactual replay remained aligned with the original branch for every inspectable frame.';
+            return 'Counterfactual emulation remained aligned with replay for every inspectable frame.';
         case 'diverged':
             return 'First counterfactual divergence frame is available for detailed inspection.';
         case 'stopped':
             return event.counterfactualStop?.message
-                ?? 'Counterfactual replay stopped at a logged override conflict.';
+                ?? 'Counterfactual emulation stopped at a logged override conflict.';
     }
 }
 
@@ -191,14 +191,14 @@ function describeStatusCardSelection(
     const row = rows.find((candidate) => candidate.key === key);
     if (!row) {
         return key === 'firstOriginalDrift'
-            ? 'original parity row'
+            ? 'replay parity row'
             : 'counterfactual status row';
     }
 
     if (row.key === 'firstOriginalDrift') {
         return row.status === 'drift_detected'
-            ? 'original drift row'
-            : 'original parity row';
+            ? 'replay drift row'
+            : 'replay parity row';
     }
 
     switch (row.status) {

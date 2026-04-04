@@ -1594,6 +1594,13 @@ export type EmulationResult = {
         result?: LoggedDetermineBasalOutcome;
         outUnits?: string;
         currentTime: Date;
+        /** Logged/frame current basal from the imported determine-basal input. */
+        currentBasal: number;
+        /** Logged effective basal after applying the imported current temp snapshot. */
+        effectiveBasalRate: number;
+        effectiveBasalDuration: number;
+        /** Logged insulin state from the imported determine-basal input/result pair. */
+        insulin: InsulinSnapshot;
     };
     fidelity: ReplayFidelity;
     diagnostics?: ReplayResultDiagnostics;

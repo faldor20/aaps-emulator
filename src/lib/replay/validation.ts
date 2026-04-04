@@ -423,15 +423,15 @@ function collectOriginalParityWarnings(report: ReplayValidationReport): ReplayVa
     const summary = report.summary;
 
     if (summary.loggedFrameCount === 0) {
-        warnings.push({ code: 'no_logged_results', message: 'No logged determine-basal outputs were available for original replay validation.' });
+        warnings.push({ code: 'no_logged_results', message: 'No logged determine-basal outputs were available for replay validation.' });
     } else if (summary.firstOriginalDriftTime !== undefined) {
         const largeOriginalDrift = hasLargeOriginalDrift(summary);
 
         warnings.push({
             code: largeOriginalDrift ? 'large_original_drift' : 'original_drift_detected',
             message: largeOriginalDrift
-                ? 'Original replay drifts materially from logged outputs.'
-                : 'Original replay has logged-result drift outside tolerance.',
+                ? 'Replay drifts materially from logged outputs.'
+                : 'Replay has logged-result drift outside tolerance.',
         });
     }
 
@@ -468,7 +468,7 @@ function collectEmulatedDivergenceWarnings(report: ReplayValidationReport): Repl
     if (report.summary.emulatedDivergenceFrameCount > 0) {
         warnings.push({
             code: 'emulated_divergence_detected',
-            message: 'Emulated branch diverges from original replay after the override point.',
+            message: 'Emulation diverges from replay after the override point.',
         });
     }
 
@@ -518,9 +518,9 @@ function formatSectionHeading(key: keyof ReplayValidationSections): string {
         case 'checkpointContinuity':
             return 'Checkpoint continuity';
         case 'originalParity':
-            return 'Original parity';
+            return 'Replay parity';
         case 'emulatedDivergence':
-            return 'Emulated divergence';
+            return 'Emulation divergence';
         case 'pumpEnactment':
             return 'Pump enactment';
     }

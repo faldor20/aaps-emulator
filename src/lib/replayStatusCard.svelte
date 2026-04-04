@@ -34,9 +34,9 @@
             case "checkpointContinuity":
                 return "Checkpoint continuity";
             case "originalParity":
-                return "Original parity";
+                return "Replay parity";
             case "emulatedDivergence":
-                return "Emulated divergence";
+                return "Emulation divergence";
             case "pumpEnactment":
                 return "Pump enactment";
         }
@@ -62,9 +62,9 @@
             case "not_run":
                 return "not run";
             case "aligned_with_original":
-                return "aligned with original";
+                return "aligned with replay";
             case "diverged_from_original":
-                return "diverged from original";
+                return "diverged from replay";
             case "stopped_by_override_conflict":
                 return "stopped at override conflict";
             default:
@@ -134,15 +134,15 @@
     ): string {
         switch (report.summary.emulationStatus) {
             case "aligned_with_original":
-                return "Counterfactual replay stayed aligned with the original branch for every inspectable frame.";
+                return "Counterfactual emulation stayed aligned with replay for every inspectable frame.";
             case "diverged_from_original":
                 return report.inspection.firstEmulatedDivergence.timeIso
-                    ? `Counterfactual replay diverged from the original branch. First divergence frame: ${formatInspectionTime(report.inspection.firstEmulatedDivergence.timeIso)}.`
-                    : "Counterfactual replay diverged from the original branch.";
+                    ? `Counterfactual emulation diverged from replay. First divergence frame: ${formatInspectionTime(report.inspection.firstEmulatedDivergence.timeIso)}.`
+                    : "Counterfactual emulation diverged from replay.";
             case "stopped_by_override_conflict":
                 return (
                     report.summary.counterfactualStop?.message ??
-                    "Counterfactual replay stopped at a logged override conflict."
+                    "Counterfactual emulation stopped at a logged override conflict."
                 );
             case "not_run":
                 return "Counterfactual emulation did not run for this replay.";
@@ -263,7 +263,7 @@
                         <div
                             class="text-xs font-medium uppercase tracking-wide text-slate-500"
                         >
-                            Original parity
+                            Replay parity
                         </div>
                         <div class="mt-1 font-medium text-slate-900">
                             {parityLabel(
@@ -308,7 +308,7 @@
                             .summary.loggedFrameCount}
                     </div>
                     <div>
-                        Original within tolerance: {$replayValidationSummary
+                        Replay within tolerance: {$replayValidationSummary
                             .summary
                             .originalWithinToleranceCount}/{$replayValidationSummary
                             .summary.loggedFrameCount}
@@ -324,7 +324,7 @@
                         )}
                     </div>
                     <div>
-                        Emulated divergence frames: {$replayValidationSummary
+                        Emulation divergence frames: {$replayValidationSummary
                             .summary.emulatedDivergenceFrameCount}
                     </div>
                     {#if $replayValidationSummary.missingEventClasses.length > 0}
@@ -369,7 +369,7 @@
                                     Replay inspection summary
                                 </div>
                                 <div class="mt-1 text-sm text-slate-700">
-                                    Original parity and counterfactual status
+                                    Replay parity and counterfactual status
                                     rows share one inspector selection.
                                 </div>
                             </div>

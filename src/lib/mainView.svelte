@@ -1,5 +1,6 @@
 <script lang="ts">
     import { autoisf_chart } from "$lib/autoisf_chart";
+    import { convert_bg } from "$lib/aaps/determineBasal";
     import { main_chart, syncPredictionSelectionOverlay } from "$lib/charting";
     import Chart from "$lib/charts/Chart.svelte";
     import DataEditor from "$lib/dataEditor.svelte";
@@ -79,7 +80,7 @@
             },
             {
                 key: "original",
-                label: "Original branch",
+                label: "Replay branch",
                 accent: "text-blue-700",
                 branch: currentInspectionFrame.branches.original,
             },
@@ -107,13 +108,24 @@
         return Math.round(mmol * MMOL_FACTOR);
     }
 
+    function convertLoggedValue(value: number | undefined, outUnits: string | undefined) {
+        return typeof value === "number" && Number.isFinite(value)
+            ? convert_bg(value, { out_units: outUnits } as never)
+            : undefined;
+    }
+
     function computeBgAutoMaxMmol(res: typeof $results): number {
         let m = 0;
         for (const r of res) {
+            const loggedBg = convertLoggedValue(r.logged?.result?.bg, r.logged?.outUnits)
+                ?? convertLoggedValue(r.logged?.glucoseStatus.glucose, r.logged?.outUnits)
+                ?? r.og.bg;
+            const loggedEventualBg = convertLoggedValue(r.logged?.result?.eventualBG, r.logged?.outUnits)
+                ?? r.og.eventualBG;
             m = Math.max(
                 m,
-                r.og.bg ?? 0,
-                r.og.eventualBG ?? 0,
+                loggedBg ?? 0,
+                loggedEventualBg ?? 0,
                 r.emulated?.bg ?? 0,
                 r.emulated?.eventualBG ?? 0,
                 r.derived?.emulatedBg ?? 0,
@@ -261,7 +273,7 @@
 
         switch (comparison.status) {
             case "stopped":
-                return `${comparison.counterfactualStop?.message ?? "Counterfactual replay stopped at this frame."} No emulated branch snapshot exists beyond the stop boundary.`;
+                return `${comparison.counterfactualStop?.message ?? "Counterfactual emulation stopped at this frame."} No emulated branch snapshot exists beyond the stop boundary.`;
             case "not_run":
                 return "Counterfactual emulation did not run for this replay, so there is no emulated branch snapshot for this frame.";
             default:
@@ -461,7 +473,7 @@
                             <div
                                 class="text-xs font-semibold uppercase tracking-wide opacity-70"
                             >
-                                Original parity
+                                Replay parity
                             </div>
                             <div class="mt-1 font-medium">
                                 {formatReplayInspectionStatus(
@@ -470,7 +482,7 @@
                             </div>
                             <div class="mt-2 text-xs">
                                 {formatComparisonBanner(
-                                    "Original replay vs logged baseline",
+                                    "Replay vs logged baseline",
                                     originalComparison.status,
                                     originalComparison.reasons[0],
                                 )}
@@ -486,7 +498,7 @@
                             <div
                                 class="text-xs font-semibold uppercase tracking-wide opacity-70"
                             >
-                                Counterfactual branch
+                                Emulation branch
                             </div>
                             <div class="mt-1 font-medium">
                                 {formatReplayInspectionStatus(
@@ -495,7 +507,7 @@
                             </div>
                             <div class="mt-2 text-xs">
                                 {formatComparisonBanner(
-                                    "Counterfactual replay",
+                                    "Counterfactual emulation",
                                     counterfactualComparison.status,
                                     counterfactualComparison.reasons[0],
                                 )}

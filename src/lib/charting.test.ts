@@ -158,11 +158,11 @@ describe('resultDataSource', () => {
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
         expect(mapped.emulated_bg).toBe(120);
-        expect(mapped.og_basal).toBe(0.75);
+        expect(mapped.logged_basal).toBe(0.75);
         expect(mapped.emulated_basal).toBe(1.1);
         expect(mapped.emulated_iob).toBe(1.3);
-        expect(mapped.emulated_eventualBG).toBe(128);
-        expect(mapped.og_activity).toBe(0.01);
+        expect(mapped.emulated_eventual_bg).toBe(128);
+        expect(mapped.logged_activity).toBe(0.01);
         expect(mapped.emulated_activity).toBe(0.013);
     });
 
@@ -174,7 +174,7 @@ describe('resultDataSource', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.og_basal).toBe(0.75);
+        expect(mapped.logged_basal).toBe(0.75);
         expect(mapped.emulated_basal).toBe(1.1);
     });
 
@@ -206,12 +206,12 @@ describe('resultDataSource', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.bg).toBe(115);
+        expect(mapped.logged_bg).toBe(115);
         expect(mapped.emulated_bg).toBeUndefined();
-        expect(mapped.og_basal).toBeUndefined();
+        expect(mapped.logged_basal).toBeUndefined();
         expect(mapped.emulated_basal).toBeUndefined();
         expect(mapped.emulated_iob).toBeUndefined();
-        expect(mapped.emulated_eventualBG).toBeUndefined();
+        expect(mapped.emulated_eventual_bg).toBeUndefined();
         expect(mapped.emulated_activity).toBeUndefined();
     });
 
@@ -236,11 +236,11 @@ describe('resultDataSource', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.bg).toBeUndefined();
+        expect(mapped.logged_bg).toBeUndefined();
         expect(mapped.emulated_bg).toBeUndefined();
-        expect(mapped.target).toBeUndefined();
-        expect(mapped.eventualBG).toBeUndefined();
-        expect(mapped.emulated_eventualBG).toBeUndefined();
+        expect(mapped.logged_target_bg).toBeUndefined();
+        expect(mapped.logged_eventual_bg).toBeUndefined();
+        expect(mapped.emulated_eventual_bg).toBeUndefined();
         expect(mapped.emulated_basal).toBeUndefined();
     });
 
@@ -274,6 +274,14 @@ describe('resultDataSource', () => {
                 },
                 outUnits: 'mg/dL',
                 currentTime: new Date('2024-03-09T00:00:00Z'),
+                currentBasal: 0.75,
+                effectiveBasalRate: 0.75,
+                effectiveBasalDuration: 30,
+                insulin: {
+                    iob: 1,
+                    activity: 0.01,
+                    bgi: -2.25,
+                },
             },
         };
 
@@ -284,9 +292,9 @@ describe('resultDataSource', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.bg).toBe(145);
-        expect(mapped.eventualBG).toBe(150);
-        expect(mapped.target).toBe(100);
+        expect(mapped.logged_bg).toBe(145);
+        expect(mapped.logged_eventual_bg).toBe(150);
+        expect(mapped.logged_target_bg).toBe(100);
     });
 });
 
@@ -312,19 +320,19 @@ describe('main_chart_options', () => {
         });
 
         const series = (options.series ?? []) as Array<Record<string, unknown>>;
-        const originalBasal = series.find((item) => item.id === 'og-basal-data');
+        const loggedBasal = series.find((item) => item.id === 'logged-basal-data');
         const emulatedBasal = series.find((item) => item.id === 'emulated-basal-data');
         const emulatedSmb = series.find((item) => item.id === 'emulated-smb-data');
         const yAxes = (options.yAxis ?? []) as Array<Record<string, unknown>>;
         const unitsAxis = yAxes.find((item) => item.id === 'units');
 
-        expect(originalBasal).toMatchObject({
-            name: 'Original Basal',
+        expect(loggedBasal).toMatchObject({
+            name: 'Logged Basal',
             type: 'line',
             step: 'end',
             yAxisId: 'units',
             datasetId: 'result-data',
-            encode: { x: 'time', y: 'og_basal' },
+            encode: { x: 'time', y: 'logged_basal' },
         });
         expect(emulatedBasal).toMatchObject({
             name: 'Emulated Basal',
@@ -450,7 +458,7 @@ describe('main_chart_options', () => {
         const dataset = resultDataSource([first, second]);
         const source = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(source.map((row) => row.og_basal)).toEqual([0.75, 0.6]);
+        expect(source.map((row) => row.logged_basal)).toEqual([0.75, 0.6]);
         expect(source.map((row) => row.emulated_basal)).toEqual([1.1, 0.9]);
     });
 
@@ -462,7 +470,7 @@ describe('main_chart_options', () => {
         const dataset = resultDataSource([row]);
         const [mapped] = (dataset.source ?? []) as Array<Record<string, number | string | undefined>>;
 
-        expect(mapped.og_basal).toBe(2.0);
+        expect(mapped.logged_basal).toBe(2.0);
         expect(mapped.emulated_basal).toBe(2.4);
     });
 
@@ -504,7 +512,7 @@ describe('main_chart_options', () => {
         const resultDataset = datasets.find((dataset) => dataset.id === 'result-data');
         const source = resultDataset?.source ?? [];
 
-        expect(source.map((row) => row.og_basal)).toEqual([0.75, 0.75]);
+        expect(source.map((row) => row.logged_basal)).toEqual([0.75, 0.75]);
         expect(source.map((row) => row.emulated_basal)).toEqual([1.1, 1.1]);
     });
 });

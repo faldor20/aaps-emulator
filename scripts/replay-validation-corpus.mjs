@@ -465,11 +465,11 @@ function printTextReport(corpusRun) {
         );
 
         if (fixture.actual.firstOriginalDriftTimeIso) {
-            lines.push(`  first original drift: ${fixture.actual.firstOriginalDriftTimeIso}`);
+            lines.push(`  first replay drift: ${fixture.actual.firstOriginalDriftTimeIso}`);
         }
 
         if (fixture.actual.firstEmulatedDivergenceTimeIso) {
-            lines.push(`  first emulated divergence: ${fixture.actual.firstEmulatedDivergenceTimeIso}`);
+            lines.push(`  first emulation divergence: ${fixture.actual.firstEmulatedDivergenceTimeIso}`);
         }
 
         if (fixture.failures.length > 0) {

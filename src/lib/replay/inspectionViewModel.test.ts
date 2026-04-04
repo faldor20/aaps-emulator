@@ -213,7 +213,7 @@ function buildInspectorFixture() {
         },
         firstOriginalDrift: {
             kind: 'original_vs_logged',
-            label: 'Original replay vs logged baseline',
+            label: 'Replay vs logged baseline',
             status: 'drift_detected',
             time: firstTime,
             timeIso: new Date(firstTime).toISOString(),
@@ -229,7 +229,7 @@ function buildInspectorFixture() {
         },
         firstEmulatedDivergence: {
             kind: 'emulated_vs_original',
-            label: 'Emulated branch vs original branch',
+            label: 'Emulation vs replay',
             status: 'diverged',
             time: secondTime,
             timeIso: new Date(secondTime).toISOString(),
@@ -289,7 +289,7 @@ function buildStoppedCounterfactualFixture() {
         time: fixture.secondTime,
         timeIso: new Date(fixture.secondTime).toISOString(),
         reason: 'logged_profile_override_conflict',
-        message: 'Counterfactual replay stopped because logged profile changed beneath overridden fields: sens, target_bg.',
+        message: 'Counterfactual emulation stopped because logged profile changed beneath overridden fields: sens, target_bg.',
         conflictingFields: ['sens', 'target_bg'],
     };
 
@@ -328,14 +328,14 @@ describe('inspection view model helpers', () => {
         expect(rows).toEqual([
             expect.objectContaining({
                 key: 'firstOriginalDrift',
-                label: 'Original replay vs logged baseline',
+                label: 'Replay vs logged baseline',
                 status: 'drift_detected',
                 canInspect: true,
                 inspectLabel: 'Inspect drift frame',
             }),
             expect.objectContaining({
                 key: 'firstEmulatedDivergence',
-                label: 'Emulated branch vs original branch',
+                label: 'Emulation vs replay',
                 status: 'diverged',
                 canInspect: true,
                 inspectLabel: 'Inspect divergence frame',
@@ -363,7 +363,7 @@ describe('inspection view model helpers', () => {
         });
         expect(alignedRows[1]).toMatchObject({
             status: 'aligned',
-            summary: 'Counterfactual replay remained aligned with the original branch for every inspectable frame.',
+            summary: 'Counterfactual emulation remained aligned with replay for every inspectable frame.',
             canInspect: false,
             inspectLabel: undefined,
         });
@@ -584,7 +584,7 @@ describe('inspection view model helpers', () => {
         );
     });
 
-    it('keeps same-timestamp drift classes separately inspectable on the real log', () => {
+    it('keeps baseline drift and emulation divergence separately inspectable on the real log', () => {
         const parsed = parseLog(analysisV3Log);
         const results = runReplayEmulation(
             parsed,
@@ -595,7 +595,9 @@ describe('inspection view model helpers', () => {
         const report = buildReplayValidationReport(parsed, results);
         const rows = buildReplayInspectionSummaryRows(report.inspection);
 
-        expect(rows[0].time).toBe(rows[1].time);
+        expect(rows[0].time).toBe(parsed.frames[0].input.currentTime);
+        expect(rows[1].time).toBe(report.summary.firstEmulatedDivergenceTime);
+        expect(rows[0].time).not.toBe(rows[1].time);
         expect(rows[0].canInspect).toBe(true);
         expect(rows[1].canInspect).toBe(true);
     });

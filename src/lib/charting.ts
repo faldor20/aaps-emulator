@@ -60,6 +60,34 @@ function convertLoggedValue(value: number | undefined, outUnits: string | undefi
     return convert_bg(value, { out_units: outUnits } as never);
 }
 
+/**
+ * Chart surfaces must distinguish immutable logged data from replay output.
+ * These helpers keep every logged-series field anchored to imported log payloads
+ * and only fall back to replay values when a test fixture omits logged data.
+ */
+function loggedBgValue(result: EmulationResult) {
+    return convertLoggedValue(result.logged?.result?.bg, result.logged?.outUnits)
+        ?? convertLoggedValue(result.logged?.glucoseStatus.glucose, result.logged?.outUnits)
+        ?? (result.og.bg === 0 && result.og.glucoseStatus?.glucose !== undefined
+            ? result.og.glucoseStatus.glucose
+            : result.og.bg);
+}
+
+function loggedEventualBgValue(result: EmulationResult) {
+    return convertLoggedValue(result.logged?.result?.eventualBG, result.logged?.outUnits)
+        ?? result.og.eventualBG;
+}
+
+function loggedTargetBgValue(result: EmulationResult) {
+    return convertLoggedValue(result.logged?.result?.targetBG, result.logged?.outUnits)
+        ?? result.og.targetBG;
+}
+
+function loggedVariableSensValue(result: EmulationResult) {
+    return convertLoggedValue(result.logged?.result?.variable_sens, result.logged?.outUnits)
+        ?? result.og.variable_sens;
+}
+
 function buildEmulatedBolusDataset(results: readonly EmulationResult[]) {
     return results
         .filter((result) => typeof result.emulated?.units === 'number' && result.emulated.units > 0)
@@ -234,10 +262,16 @@ export function main_chart(chartData: ChartData) {
         if (maxOverride !== null) {
             yMax = maxOverride;
         } else {
-            // Recompute auto max from latest data
+            // Recompute auto max from the same logged/emulated surfaces the chart renders.
             let datMax = 0;
             latestResults.forEach(v => {
-                const rowMax = Math.max(...definedNumbers([v.og.bg, v.og.eventualBG, v.emulated?.bg, v.emulated?.eventualBG, v.derived?.emulatedBg]), 0);
+                const rowMax = Math.max(...definedNumbers([
+                    loggedBgValue(v),
+                    loggedEventualBgValue(v),
+                    v.emulated?.bg,
+                    v.emulated?.eventualBG,
+                    v.derived?.emulatedBg,
+                ]), 0);
                 datMax = Math.max(datMax, rowMax);
             });
             yMax = datMax * 1.3;
@@ -261,71 +295,67 @@ export function main_chart(chartData: ChartData) {
 
 export function resultDataSource(results: readonly EmulationResult[]): DatasetOption {
     chartResultData = results.map((r) => {
-        const ogFactors = parseAutoISFFactors(r.og.autoISF_msg ?? '');
-        const emFactors = r.emulated ? parseAutoISFFactors(r.emulated.autoISF_msg ?? '') : undefined;
-        const observedBg = convertLoggedValue(r.logged?.result?.bg, r.logged?.outUnits)
-            ?? convertLoggedValue(r.logged?.glucoseStatus.glucose, r.logged?.outUnits)
-            ?? (r.og.bg === 0 && r.og.glucoseStatus?.glucose !== undefined
-                ? r.og.glucoseStatus.glucose
-                : r.og.bg);
+        const loggedFactors = parseAutoISFFactors(r.logged?.result?.autoISF_msg ?? r.og.autoISF_msg ?? '');
+        const emulatedFactors = r.emulated ? parseAutoISFFactors(r.emulated.autoISF_msg ?? '') : undefined;
+
         return {
             time: r.og.currentTime.toISOString(),
-            bg: observedBg,
+            logged_bg: loggedBgValue(r),
             emulated_bg: r.emulated?.bg ?? r.derived?.emulatedBg,
-            og_basal: r.og.effectiveBasalRate,
+            logged_basal: r.logged?.effectiveBasalRate ?? r.og.effectiveBasalRate,
             emulated_basal: r.emulated?.effectiveBasalRate,
-            iob: r.og.insulin.iob,
+            logged_iob: r.logged?.insulin.iob ?? r.og.insulin.iob,
             emulated_iob: r.emulated?.insulin.iob,
-            og_activity: r.og.insulin.activity,
+            logged_activity: r.logged?.insulin.activity ?? r.og.insulin.activity,
             emulated_activity: r.emulated?.insulin.activity,
             activity_delta: r.derived?.activityDelta,
-            target: convertLoggedValue(r.logged?.result?.targetBG, r.logged?.outUnits) ?? r.og.targetBG,
-            eventualBG: convertLoggedValue(r.logged?.result?.eventualBG, r.logged?.outUnits) ?? r.og.eventualBG,
-            emulated_eventualBG: r.emulated?.eventualBG,
+            logged_target_bg: loggedTargetBgValue(r),
+            logged_eventual_bg: loggedEventualBgValue(r),
+            emulated_eventual_bg: r.emulated?.eventualBG,
             bg_offset: r.derived?.bgOffset,
-            og_variable_sens: r.og.variable_sens,
+            logged_variable_sens: loggedVariableSensValue(r),
             emulated_variable_sens: r.emulated?.variable_sens,
-            og_acce_ISF: ogFactors.acce_ISF,
-            og_bg_ISF: ogFactors.bg_ISF,
-            og_pp_ISF: ogFactors.pp_ISF,
-            og_dura_ISF: ogFactors.dura_ISF,
-            og_final_ISF: ogFactors.final_ISF,
-            em_acce_ISF: emFactors?.acce_ISF,
-            em_bg_ISF: emFactors?.bg_ISF,
-            em_pp_ISF: emFactors?.pp_ISF,
-            em_dura_ISF: emFactors?.dura_ISF,
-            em_final_ISF: emFactors?.final_ISF,
+            logged_acce_ISF: loggedFactors.acce_ISF,
+            logged_bg_ISF: loggedFactors.bg_ISF,
+            logged_pp_ISF: loggedFactors.pp_ISF,
+            logged_dura_ISF: loggedFactors.dura_ISF,
+            logged_final_ISF: loggedFactors.final_ISF,
+            emulated_acce_ISF: emulatedFactors?.acce_ISF,
+            emulated_bg_ISF: emulatedFactors?.bg_ISF,
+            emulated_pp_ISF: emulatedFactors?.pp_ISF,
+            emulated_dura_ISF: emulatedFactors?.dura_ISF,
+            emulated_final_ISF: emulatedFactors?.final_ISF,
         };
     });
 
     return {
         dimensions: [
             'time',
-            { name: 'bg', type: 'number' },
+            { name: 'logged_bg', type: 'number' },
             { name: 'emulated_bg', type: 'number' },
-            { name: 'og_basal', type: 'number' },
+            { name: 'logged_basal', type: 'number' },
             { name: 'emulated_basal', type: 'number' },
-            { name: 'iob', type: 'number' },
+            { name: 'logged_iob', type: 'number' },
             { name: 'emulated_iob', type: 'number' },
-            { name: 'og_activity', type: 'number' },
+            { name: 'logged_activity', type: 'number' },
             { name: 'emulated_activity', type: 'number' },
             { name: 'activity_delta', type: 'number' },
-            { name: 'target', type: 'number' },
-            { name: 'eventualBG', type: 'number' },
-            { name: 'emulated_eventualBG', type: 'number' },
+            { name: 'logged_target_bg', type: 'number' },
+            { name: 'logged_eventual_bg', type: 'number' },
+            { name: 'emulated_eventual_bg', type: 'number' },
             { name: 'bg_offset', type: 'number' },
-            { name: 'og_variable_sens', type: 'number' },
+            { name: 'logged_variable_sens', type: 'number' },
             { name: 'emulated_variable_sens', type: 'number' },
-            { name: 'og_acce_ISF', type: 'number' },
-            { name: 'og_bg_ISF', type: 'number' },
-            { name: 'og_pp_ISF', type: 'number' },
-            { name: 'og_dura_ISF', type: 'number' },
-            { name: 'og_final_ISF', type: 'number' },
-            { name: 'em_acce_ISF', type: 'number' },
-            { name: 'em_bg_ISF', type: 'number' },
-            { name: 'em_pp_ISF', type: 'number' },
-            { name: 'em_dura_ISF', type: 'number' },
-            { name: 'em_final_ISF', type: 'number' },
+            { name: 'logged_acce_ISF', type: 'number' },
+            { name: 'logged_bg_ISF', type: 'number' },
+            { name: 'logged_pp_ISF', type: 'number' },
+            { name: 'logged_dura_ISF', type: 'number' },
+            { name: 'logged_final_ISF', type: 'number' },
+            { name: 'emulated_acce_ISF', type: 'number' },
+            { name: 'emulated_bg_ISF', type: 'number' },
+            { name: 'emulated_pp_ISF', type: 'number' },
+            { name: 'emulated_dura_ISF', type: 'number' },
+            { name: 'emulated_final_ISF', type: 'number' },
         ],
         source: chartResultData,
         id: "result-data",
@@ -345,8 +375,19 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
     let max_units= 0; 
     // biome-ignore lint/complexity/noForEach: <explanation>
     results.forEach(v=>{
-        max_bg = Math.max(max_bg, Math.max(...definedNumbers([v.og.bg, v.og.eventualBG, v.emulated?.bg, v.emulated?.eventualBG, v.derived?.emulatedBg]), 0));
-        max_units = Math.max(max_units, Math.max(...definedNumbers([v.og.insulin.iob, v.emulated?.insulin.iob, v.og.effectiveBasalRate, v.emulated?.effectiveBasalRate]), 0));
+        max_bg = Math.max(max_bg, Math.max(...definedNumbers([
+            loggedBgValue(v),
+            loggedEventualBgValue(v),
+            v.emulated?.bg,
+            v.emulated?.eventualBG,
+            v.derived?.emulatedBg,
+        ]), 0));
+        max_units = Math.max(max_units, Math.max(...definedNumbers([
+            v.logged?.insulin.iob,
+            v.emulated?.insulin.iob,
+            v.logged?.effectiveBasalRate,
+            v.emulated?.effectiveBasalRate,
+        ]), 0));
     } );
 
     const bgYMax = bgDisplayMax.get() ?? max_bg * 1.3;
@@ -487,12 +528,12 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
 
         series: [
             {
-                name: 'Observed BG',
+                name: 'Logged BG',
                 type: 'line',
                 color: 'green',
                 encode: {
                     x: 'time',
-                    y: 'bg',
+                    y: 'logged_bg',
                 },
                 symbolSize: 15,
                 datasetId: "result-data",
@@ -514,13 +555,13 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 }
             },
             {
-                name: 'Original Eventual BG',
+                name: 'Logged Eventual BG',
                 type: 'scatter',
                 color: 'orange',
                 symbol: 'diamond',
                 encode: {
                     x: 'time',
-                    y: 'eventualBG',
+                    y: 'logged_eventual_bg',
                 },
 
                 symbolSize: 15,
@@ -534,20 +575,20 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 symbol: 'diamond',
                 encode: {
                     x: 'time',
-                    y: 'emulated_eventualBG',
+                    y: 'emulated_eventual_bg',
                 },
                 symbolSize: 12,
                 datasetId: 'result-data',
                 id: 'emulated-eventualbg-data',
             },
             {
-                name: 'Original Basal',
-                id: 'og-basal-data',
+                name: 'Logged Basal',
+                id: 'logged-basal-data',
                 type: 'line',
                 color: '#2563eb',
                 encode: {
                     x: 'time',
-                    y: 'og_basal',
+                    y: 'logged_basal',
                 },
                 yAxisId: 'units',
                 datasetId: 'result-data',
@@ -572,13 +613,13 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                 }
             },
             {
-                name: 'Original IOB',
-                id: "iob-data",
+                name: 'Logged IOB',
+                id: "logged-iob-data",
                 type: 'line',
                 color: 'blue',
                 encode: {
                     x: 'time',
-                    y: 'iob',
+                    y: 'logged_iob',
                 },
                 yAxisId: 'units',
                 datasetId: "result-data",
@@ -602,13 +643,13 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
                     type: 'dotted'
                 }
             },
-            {name:"Original activity",
+            {name:"Logged activity",
             type:'line',
             symbol:'none',
             color:'#f59e0b',
             encode:{
                 x:'time',
-                y:'og_activity',
+                y:'logged_activity',
             },
             yAxisId:'activity',
             datasetId:"result-data",
@@ -628,13 +669,13 @@ export function main_chart_options({ results, bolusData, is_mg_dl, chart }: Char
             }
             },
             {
-                name: 'Target',
+                name: 'Logged Target',
                 id: "target-data",
                 type: 'line',
                 color: 'lightgreen',
                 encode: {
                     x: 'time',
-                    y: 'target',
+                    y: 'logged_target_bg',
                 },
                 datasetId: "result-data",
                 symbol: 'none'

@@ -206,6 +206,14 @@ describe('prediction overlays', () => {
                 },
                 outUnits: 'mg/dL',
                 currentTime: new Date('2024-03-09T00:00:00Z'),
+                currentBasal: 0.8,
+                effectiveBasalRate: 0.8,
+                effectiveBasalDuration: 0,
+                insulin: {
+                    iob: 1,
+                    activity: 0.01,
+                    bgi: -2.25,
+                },
             },
         } satisfies EmulationResult;
 

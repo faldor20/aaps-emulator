@@ -41,6 +41,18 @@ function withBranchFidelity(branch: EmulationBranch, fidelity: ReplayFidelity): 
 }
 
 function buildLoggedRow(frame: ReplayFrame, fidelity: ReplayFidelity): EmulationResult {
+    const loggedInsulin = {
+        iob: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob ?? 0,
+        activity: frame.input.iobData[0]?.activity ?? 0,
+        bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
+    };
+    const loggedEffectiveBasalRate = frame.input.currentTemp.duration > 0
+        ? frame.input.currentTemp.rate
+        : frame.input.profile.current_basal;
+    const loggedEffectiveBasalDuration = frame.input.currentTemp.duration > 0
+        ? frame.input.currentTemp.duration
+        : 0;
+
     return {
         og: {
             currentTime: new Date(frame.input.currentTime),
@@ -62,11 +74,7 @@ function buildLoggedRow(frame: ReplayFrame, fidelity: ReplayFidelity): Emulation
             units: frame.loggedResult?.units,
             rate: frame.loggedResult?.rate,
             duration: frame.loggedResult?.duration,
-            insulin: {
-                iob: frame.input.iobData[0]?.iob ?? 0,
-                activity: frame.input.iobData[0]?.activity ?? 0,
-                bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
-            },
+            insulin: loggedInsulin,
             replayFidelity: fidelity,
             validation: {
                 matched: false,
@@ -76,14 +84,18 @@ function buildLoggedRow(frame: ReplayFrame, fidelity: ReplayFidelity): Emulation
             },
             glucoseStatus: frame.input.glucoseStatus,
             currentBasal: frame.input.profile.current_basal,
-            effectiveBasalRate: frame.input.currentTemp.duration > 0 ? frame.input.currentTemp.rate : frame.input.profile.current_basal,
-            effectiveBasalDuration: frame.input.currentTemp.duration > 0 ? frame.input.currentTemp.duration : 0,
+            effectiveBasalRate: loggedEffectiveBasalRate,
+            effectiveBasalDuration: loggedEffectiveBasalDuration,
         },
         logged: {
             glucoseStatus: frame.input.glucoseStatus,
             result: frame.loggedResult,
             outUnits: frame.input.profile.out_units,
             currentTime: new Date(frame.input.currentTime),
+            currentBasal: frame.input.profile.current_basal,
+            effectiveBasalRate: loggedEffectiveBasalRate,
+            effectiveBasalDuration: loggedEffectiveBasalDuration,
+            insulin: loggedInsulin,
         },
         fidelity,
     };
@@ -196,7 +208,7 @@ function buildCounterfactualStop(frame: ReplayFrame, conflictingFields: readonly
         time: frame.input.currentTime,
         timeIso: new Date(frame.input.currentTime).toISOString(),
         reason: 'logged_profile_override_conflict',
-        message: `Counterfactual replay stopped because logged profile changed beneath overridden field${pluralSuffix}: ${fieldLabel}.`,
+        message: `Counterfactual emulation stopped because logged profile changed beneath overridden field${pluralSuffix}: ${fieldLabel}.`,
         conflictingFields: normalizedFields,
     };
 }
@@ -444,6 +456,18 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 bg: convertBgToDisplayUnits(latestPoint.emulatedBg, emulatedBranch.is_mg_dl ? 'mg/dL' : 'mmol/L') ?? latestPoint.emulatedBg,
             }
             : emulatedBranch;
+        const loggedEffectiveBasalRate = frame.input.currentTemp.duration > 0
+            ? frame.input.currentTemp.rate
+            : frame.input.profile.current_basal;
+        const loggedEffectiveBasalDuration = frame.input.currentTemp.duration > 0
+            ? frame.input.currentTemp.duration
+            : 0;
+        const loggedInsulin = {
+            iob: frame.loggedResult?.IOB ?? frame.input.iobData[0]?.iob ?? 0,
+            activity: frame.input.iobData[0]?.activity ?? 0,
+            bgi: -((frame.input.iobData[0]?.activity ?? 0) * (frame.loggedResult?.variable_sens ?? frame.input.profile.sens) * 5),
+        };
+
         results.push({
             og: ogBranch,
             emulated: adjustedEmulatedBranch,
@@ -452,6 +476,10 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
                 result: frame.loggedResult,
                 outUnits: frame.input.profile.out_units,
                 currentTime: new Date(frame.input.currentTime),
+                currentBasal: frame.input.profile.current_basal,
+                effectiveBasalRate: loggedEffectiveBasalRate,
+                effectiveBasalDuration: loggedEffectiveBasalDuration,
+                insulin: loggedInsulin,
             },
             derived: latestPoint && emulatedBranch
                 ? {

@@ -239,7 +239,7 @@ function buildLegacyUnsupportedInspection(message: string): ReplayInspectionMode
         support,
         firstOriginalDrift: {
             kind: 'original_vs_logged',
-            label: 'Original replay vs logged baseline',
+            label: 'Replay vs logged baseline',
             status: 'runtime_unsupported',
             support,
             reasons: [message],
@@ -247,7 +247,7 @@ function buildLegacyUnsupportedInspection(message: string): ReplayInspectionMode
         },
         firstEmulatedDivergence: {
             kind: 'emulated_vs_original',
-            label: 'Emulated branch vs original branch',
+            label: 'Emulation vs replay',
             status: 'not_run',
             support,
             reasons: [],

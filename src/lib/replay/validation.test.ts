@@ -135,7 +135,7 @@ describe('replay validation reporting', () => {
         expect(report.summary.firstOriginalDriftTime).toBe(firstDriftFrame?.time);
         expect(report.inspection.support.level).toBe('guarded');
         expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
-        expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
+        expect(report.inspection.firstOriginalDrift.label).toBe('Replay vs logged baseline');
         expect(firstDriftFrame?.originalVsLogged?.deltas.currentBasal).toBeUndefined();
         expect(firstDriftFrame?.originalVsLogged?.reasons.some((reason) => reason.includes('currentBasal'))).toBe(false);
         expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
@@ -157,7 +157,7 @@ describe('replay validation reporting', () => {
         expect(report.summary.emulatedDivergenceFrameCount).toBeGreaterThan(0);
         expect(report.inspection.firstEmulatedDivergence.status).toBe('diverged');
         expect(report.inspection.firstEmulatedDivergence.time).toBe(report.summary.firstEmulatedDivergenceTime);
-        expect(report.inspection.firstEmulatedDivergence.label).toBe('Emulated branch vs original branch');
+        expect(report.inspection.firstEmulatedDivergence.label).toBe('Emulation vs replay');
         expect(report.sections.emulatedDivergence.map((warning) => warning.code)).toContain('emulated_divergence_detected');
     });
 
