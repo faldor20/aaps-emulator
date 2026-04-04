@@ -22,6 +22,7 @@ import type {
     ReplayRunningModeStateV3,
 } from '../types';
 import { basalLookup } from '$lib/aaps/profile/basal';
+import roundBasal from '$lib/aaps/round-basal.mjs';
 
 function cloneMealEntry(entry: ReplayMealEntryV3): ReplayMealEntryV3 {
     return { ...entry };
@@ -269,6 +270,28 @@ function resolveActiveProfileSeed(sharedState: ReplaySharedState, time: number):
     }
 
     return sharedState.activeProfile;
+}
+
+/**
+ * Replay seeds preserve profile-only metadata such as timezone that does not
+ * exist on determine-basal frame inputs. Keep looking at the seed snapshot for
+ * schedule selection so replay does not depend on the host machine timezone.
+ */
+function resolveSeedProfileTimezone(profileSeed: ReplayProfileSeedV3): string | undefined {
+    const seedProfile = profileSeed.profile as {
+        timezone?: unknown;
+        profile?: {
+            timezone?: unknown;
+        };
+    };
+
+    if (typeof seedProfile.timezone === 'string') {
+        return seedProfile.timezone;
+    }
+
+    return typeof seedProfile.profile?.timezone === 'string'
+        ? seedProfile.profile.timezone
+        : undefined;
 }
 
 export function materializeProfileFromSeed(seedProfile: ReplayProfileSeedV3, fallbackProfile?: AutoISFProfile): AutoISFProfile {
@@ -614,10 +637,15 @@ export function deriveProfileFromSharedState(baseProfile: AutoISFProfile, shared
         };
     }
 
+    const profileTimezone = resolveSeedProfileTimezone(activeProfile);
+    const scheduledBasal = basalLookup(nextProfile.basalprofile ?? [], new Date(time), profileTimezone);
+
     // A malformed or empty basal schedule should not poison derived replay state.
-    // Falling back to the seed basal keeps replay deterministic while the warning
-    // from basalLookup still preserves the data-quality signal for diagnostics.
-    nextProfile.current_basal = basalLookup(nextProfile.basalprofile ?? [], new Date(time)) ?? originalCurrentBasal;
+    // Falling back to the seeded basal keeps replay deterministic while valid
+    // schedule lookups still go through the same pump rounding AAPS applies.
+    nextProfile.current_basal = scheduledBasal === undefined
+        ? originalCurrentBasal
+        : roundBasal(scheduledBasal, nextProfile as { model?: string });
     return normalizeImplicitBasalLimits(nextProfile, originalCurrentBasal);
 }
 

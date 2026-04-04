@@ -444,6 +444,57 @@ describe('branch runner', () => {
         expect(step.profile.current_basal).toBe(1.5);
     });
 
+    it('derives current_basal using the seeded profile timezone and pump rounding', () => {
+        const currentTime = new Date('2026-03-16T23:04:48.068Z').getTime();
+        const frame = buildFrame(currentTime, 1.105);
+        frame.input.profile = {
+            ...frame.input.profile,
+            current_basal: 1.105,
+            basalprofile: [
+                { minutes: 0, rate: 1.105 },
+                { minutes: 540, rate: 1.271 },
+            ],
+        } as any;
+
+        const state = createInitialBranchState(buildSeed({
+            checkpoint: buildSeedCheckpoint(currentTime),
+            profile: {
+                basalprofile: [
+                    { minutes: 0, rate: 1.105 },
+                    { minutes: 540, rate: 1.271 },
+                ],
+                current_basal: 1.105,
+                target_bg: 100,
+                min_bg: 90,
+                max_bg: 110,
+                sens: 45,
+                carb_ratio: 9,
+                dia: 9,
+                profile: {
+                    target_bg: 100,
+                    sens: 45,
+                    timezone: 'Pacific/Yap',
+                },
+            },
+            glucose: {
+                atTime: currentTime,
+                glucoseStatus: {
+                    glucose: 120,
+                    noise: 0,
+                    delta: 0,
+                    short_avgdelta: 0,
+                    long_avgdelta: 0,
+                    date: currentTime,
+                },
+                history: [],
+            },
+        }));
+
+        const step = deriveBranchStepInput(frame, state, insulinConfig, 'original');
+
+        expect(step.profile.current_basal).toBe(1.25);
+    });
+
     it('uses the target timestamp schedule boundary when applying replay state updates', () => {
         const currentTime = localTimestamp(8, 0);
         const frame = buildFrame(currentTime, 0.95);

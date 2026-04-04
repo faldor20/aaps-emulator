@@ -99,6 +99,8 @@ function createReplayStartSeed(baseSeed: ReplayRuntimeSeed, timeline: ReturnType
         'original',
         { level: 'exact', reasons: [], codes: [] },
     );
+    const seededProfileSnapshot = structuredClone(baseSeed.profile.profile) as Record<string, unknown>;
+    const frameProfileSnapshot = structuredClone(frame.input.profile) as Record<string, unknown>;
 
     return {
         ...baseSeed,
@@ -117,7 +119,12 @@ function createReplayStartSeed(baseSeed: ReplayRuntimeSeed, timeline: ReturnType
             sens: frame.input.profile.sens,
             carb_ratio: frame.input.profile.carb_ratio,
             dia: frame.input.profile.dia ?? baseSeed.profile.dia,
-            profile: structuredClone(frame.input.profile),
+            // Determine-basal inputs do not carry seed-only metadata like timezone.
+            // Merge instead of replace so replay keeps using the original profile context.
+            profile: {
+                ...seededProfileSnapshot,
+                ...frameProfileSnapshot,
+            },
             activeProfileSwitch: bootstrappedState.sharedState.activeProfileSwitch,
         },
         glucose: {

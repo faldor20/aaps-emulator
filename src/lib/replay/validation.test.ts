@@ -131,10 +131,13 @@ describe('replay validation reporting', () => {
         expect(report.grading.runtime.band).toBe('supported');
         expect(report.grading.parity.band).toBe('out_of_band');
         expect(report.grading.overall.band).toBe('out_of_band');
+        expect(report.summary.maxAbsCurrentBasalDelta).toBe(0);
         expect(report.summary.firstOriginalDriftTime).toBe(firstDriftFrame?.time);
         expect(report.inspection.support.level).toBe('guarded');
         expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
         expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
+        expect(firstDriftFrame?.originalVsLogged?.deltas.currentBasal).toBeUndefined();
+        expect(firstDriftFrame?.originalVsLogged?.reasons.some((reason) => reason.includes('currentBasal'))).toBe(false);
         expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_support_note_checkpoint_meals',
             'runtime_support_note_checkpoint_temp_rounding',

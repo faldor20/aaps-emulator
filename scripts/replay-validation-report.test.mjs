@@ -190,10 +190,10 @@ describe('replay-validation-report script', () => {
         expect(report.inspection.support.level).toBe('guarded');
         expect(report.inspection.firstOriginalDrift.label).toBe('Original replay vs logged baseline');
         expect(report.inspection.firstOriginalDrift.timeIso).toBe(report.summary.firstOriginalDriftTimeIso);
-        expect(report.inspection.firstOriginalDrift.explanation.comparisons.originalVsLogged.deltas).toEqual(expect.arrayContaining([
-            expect.objectContaining({ field: 'currentBasal' }),
+        expect(report.summary.maxAbsCurrentBasalDelta).toBe(0);
+        expect(report.inspection.firstOriginalDrift.explanation.comparisons.originalVsLogged.deltas).toEqual([
             expect.objectContaining({ field: 'duration' }),
-        ]));
+        ]);
         expect(report.summary.unsupportedReasonCodes).toEqual([]);
         expect(Object.keys(report.summary.warningSectionCounts)).toEqual(SECTION_KEYS);
         expect(report.summary.warningSectionCounts.runtimeNotes).toBeGreaterThan(0);
