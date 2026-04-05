@@ -176,7 +176,6 @@ function withInjectedTempBasalEventAtTime(parsed: ParsedAnalysisLog, timestamp: 
 
 function withFirstFrameTimestamp(logText: string, timestamp: number): ParsedAnalysisLog {
     const parsed = parseLog(logText);
-    const firstFrame = parsed.frames[0];
 
     return {
         ...parsed,
@@ -595,19 +594,24 @@ describe('runReplayEmulation', () => {
         expect(emulatedBasalValues.some((value) => value > 0)).toBe(true);
     });
 
-    it('restarts emulation from the selected frame state instead of inheriting earlier replay state', () => {
+    it('anchors a mid-log replay start to the selected logged frame before future replay diverges', () => {
         const parsed = parseLog(analysisV3Log);
         const startIndex = 3;
         const startFrame = parsed.frames[startIndex];
         const results = runReplayEmulation(parsed, insulinConfig, startFrame.input.currentTime, {});
+        const report = buildReplayValidationReport(parsed, results);
         const selectedRow = results[startIndex];
 
         expect(selectedRow.emulated).toBeDefined();
         expect(selectedRow.og.currentTime.getTime()).toBe(startFrame.input.currentTime);
-        expect(selectedRow.emulated?.glucoseStatus?.glucose).toBe(startFrame.input.glucoseStatus.glucose);
         expect(selectedRow.logged?.glucoseStatus.glucose).toBe(startFrame.input.glucoseStatus.glucose);
         expect(selectedRow.logged?.result).toBe(startFrame.loggedResult);
         expect(selectedRow.logged?.currentTime.getTime()).toBe(startFrame.input.currentTime);
+        expect(selectedRow.og.IOB).toBe(startFrame.loggedResult?.IOB);
+        expect(selectedRow.emulated?.IOB).toBe(startFrame.loggedResult?.IOB);
+        expect(report.frames[startIndex].originalVsLogged?.matched).toBe(true);
+        expect(report.frames[startIndex].emulatedVsOriginal?.matched).toBe(true);
         expect(results[startIndex - 1].emulated).toBeUndefined();
+        expect(results[startIndex + 1].emulated).toBeDefined();
     });
 });

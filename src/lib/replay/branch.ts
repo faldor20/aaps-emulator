@@ -1,7 +1,22 @@
 import { advanceBgReplay, branchGlucoseReplayMode, deriveReplayGlucoseStatus, projectBgReplay, seedBranchGlucoseStateFromSeed } from './glucoseReplay';
 import { buildReplayValidationReport } from './validation';
-import { buildCanonicalReplayTimeline, getTimelineEntriesAtTime } from './timeline';
-import { advanceBranchStateToTime, applyTimelineEntriesToState, cloneBranchState, createInitialBranchState, findOverrideConflictFields, runBranchFrame, snapshotReplayStateFootprint } from './branchRunner';
+import {
+    advanceTimelineFamilyCursorPastTime,
+    buildCanonicalReplayTimeline,
+    createReplayTimelineCursor,
+    getTimelineEntriesAtTime,
+    takeTimelineSliceBeforeTime,
+} from './timeline';
+import {
+    advanceBranchStateToTime,
+    applyTimelineEntriesToState,
+    cloneBranchState,
+    createInitialBranchState,
+    findOverrideConflictFields,
+    runBranchFrame,
+    snapshotReplayBranchContext,
+    snapshotReplayStateFootprint,
+} from './branchRunner';
 import { materializeProfileFromSeed } from './sharedState';
 import { mergeReplayHistorySorted } from '../replayHistory';
 import type { AutoISFProfile, BranchGlucoseState, EmulationBranch, EmulationResult, InsulinConfig, OverrideProfile, ParsedAnalysisLog, ReplayCounterfactualStop, ReplayExecutionMode, ReplayFidelity, ReplayFrame, ReplayRuntimeSeed, ReplayValidationReport } from '../types';
@@ -98,6 +113,116 @@ function buildLoggedRow(frame: ReplayFrame, fidelity: ReplayFidelity): Emulation
             insulin: loggedInsulin,
         },
         fidelity,
+    };
+}
+
+/**
+ * Mid-log replay starts are bootstrap boundaries, not fresh determine-basal replays.
+ *
+ * The selected frame is already a logged fact. Future replay should start from the
+ * post-frame logged state at that timestamp, but the selected frame itself should stay
+ * visually anchored to the imported row so the handoff into replay is exact.
+ */
+function createAnchoredSplitStartState(seed: ReplayRuntimeSeed, timeline: ReturnType<typeof buildCanonicalReplayTimeline>, frame: ReplayFrame) {
+    let timelineCursor = takeTimelineSliceBeforeTime(
+        createReplayTimelineCursor(),
+        frame.timestamp,
+        timeline.loopControlledEntries,
+    ).cursor;
+
+    timelineCursor = advanceTimelineFamilyCursorPastTime(
+        timelineCursor,
+        frame.timestamp,
+        timeline,
+        'fixed',
+    );
+    timelineCursor = advanceTimelineFamilyCursorPastTime(
+        timelineCursor,
+        frame.timestamp,
+        timeline,
+        'glucose',
+    );
+    timelineCursor = advanceTimelineFamilyCursorPastTime(
+        timelineCursor,
+        frame.timestamp,
+        timeline,
+        'pump_enact',
+    );
+
+    return applyTimelineEntriesToState(
+        {
+            ...createInitialBranchState(seed),
+            timelineCursor,
+            // The anchored bootstrap state represents the world immediately after the
+            // selected logged frame, so same-timestamp dosing can become next-frame
+            // history without replaying the selected decision itself.
+            lastProcessedTime: frame.timestamp,
+        },
+        getTimelineEntriesAtTime(frame.timestamp, timeline),
+        frame.input.profile,
+        timeline,
+    );
+}
+
+function buildAnchoredSplitStartRow(
+    frame: ReplayFrame,
+    fidelity: ReplayFidelity,
+    executionMode: ReplayExecutionMode,
+    anchoredState: ReturnType<typeof createInitialBranchState>,
+    splitCloneCount: number,
+): EmulationResult {
+    const loggedRow = buildLoggedRow(frame, fidelity);
+    const hasLoggedReference = frame.loggedResult !== undefined;
+    const anchoredValidation = {
+        matched: hasLoggedReference,
+        hasReference: hasLoggedReference,
+        deltas: {},
+        reasons: [],
+    };
+    const anchoredBranch = {
+        ...loggedRow.og,
+        validation: anchoredValidation,
+    };
+    const anchoredContext = snapshotReplayBranchContext(anchoredState, frame.input);
+    const anchoredFootprint = snapshotReplayStateFootprint(anchoredState);
+
+    return {
+        ...loggedRow,
+        og: anchoredBranch,
+        emulated: {
+            ...anchoredBranch,
+            validation: {
+                matched: true,
+                hasReference: true,
+                deltas: {},
+                reasons: [],
+            },
+        },
+        derived:
+            anchoredBranch.bg === undefined
+                ? undefined
+                : {
+                    emulatedBg: anchoredBranch.bg,
+                    bgOffset: 0,
+                    deltaBgi: 0,
+                    activityDelta: 0,
+                },
+        diagnostics: {
+            executionMode,
+            originalState: anchoredFootprint,
+            emulatedState: anchoredFootprint,
+            originalContext: anchoredContext,
+            emulatedContext: anchoredContext,
+            emulatedBranchExecuted: true,
+            counterfactualStop: undefined,
+            emulatedHistoryGrowthCount: 0,
+            originalEffectiveBasalRate: anchoredBranch.effectiveBasalRate,
+            emulatedEffectiveBasalRate: anchoredBranch.effectiveBasalRate,
+            originalPostSplitLoggedLoopDosingApplicationCount: 0,
+            emulatedPostSplitLoggedLoopDosingApplicationCount: 0,
+            splitCloneCount,
+            postSplitOriginalToEmulatedSyncCount: 0,
+        },
     };
 }
 
@@ -295,7 +420,16 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
     const seed = startFrame
         ? createReplayStartSeed(parsedLog.replayRuntime.contract.seed, timeline, startFrame)
         : parsedLog.replayRuntime.contract.seed;
-    let originalState = createInitialBranchState(seed);
+    const startFrameConflictFields = startFrame
+        ? findOverrideConflictFields(parsedLog.frames[firstReplayIndex - 1]?.input, startFrame.input, overrideProfile)
+        : [];
+    const shouldAnchorSelectedStartFrame = overrideStartTime !== undefined
+        && firstReplayIndex > 0
+        && startFrame !== undefined
+        && (executionMode !== 'counterfactual' || startFrameConflictFields.length === 0);
+    let originalState = shouldAnchorSelectedStartFrame && startFrame
+        ? createAnchoredSplitStartState(seed, timeline, startFrame)
+        : createInitialBranchState(seed);
     let emulatedState = cloneBranchState(originalState);
     let originalGlucoseSeeded = false;
     let splitActivated = Boolean(startFrame);
@@ -311,8 +445,24 @@ export function runReplayEmulation(parsedLog: ParsedAnalysisLog, insulinConf: In
         previousFrame = frame;
     }
 
+    if (shouldAnchorSelectedStartFrame && startFrame) {
+        // A mid-log split uses the selected row as the bootstrap anchor. That keeps the
+        // handoff honest for users: the chosen frame stays identical to the imported
+        // log, while later frames replay from the logged post-frame state.
+        results.push(
+            buildAnchoredSplitStartRow(
+                startFrame,
+                fidelity,
+                executionMode,
+                originalState,
+                splitCloneCount,
+            ),
+        );
+        previousFrame = startFrame;
+    }
+
     for (const [frameIndex, frame] of parsedLog.frames.entries()) {
-        if (frameIndex < firstReplayIndex) {
+        if (frameIndex < firstReplayIndex || (shouldAnchorSelectedStartFrame && frameIndex === firstReplayIndex)) {
             continue;
         }
 

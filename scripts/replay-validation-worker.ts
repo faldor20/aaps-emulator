@@ -56,7 +56,16 @@ const DEFAULT_INSULIN_CONFIG = {
 
 const FIXTURE_MANIFEST_NAME = 'fixture.json';
 const SUPPORTED_DIRECTORY_SUFFIXES = ['.log', '.jsonl'];
+const IGNORED_DIRECTORY_SUFFIXES = ['.zip'];
 const LEGACY_SCHEMA_ERROR_PREFIX = 'Unsupported analysis log schema version:';
+
+function isSupportedDirectoryDataFile(name: string): boolean {
+    return SUPPORTED_DIRECTORY_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
+function isIgnoredDirectoryArtifact(name: string): boolean {
+    return IGNORED_DIRECTORY_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
 
 function parseOverrideStart(value: string): number {
     const numeric = Number(value);
@@ -139,10 +148,6 @@ function parseArgs(argv: string[]): {
     return { fixturePath, overrideStartTime, overrideProfile };
 }
 
-function isSupportedDirectoryDataFile(name: string): boolean {
-    return SUPPORTED_DIRECTORY_SUFFIXES.some((suffix) => name.endsWith(suffix));
-}
-
 function describeDirectoryEntry(entry: { name: string; isDirectory(): boolean }): string {
     return entry.isDirectory() ? `${entry.name}/` : entry.name;
 }
@@ -150,9 +155,10 @@ function describeDirectoryEntry(entry: { name: string; isDirectory(): boolean })
 /**
  * Load either a single analysis log file or an ordered directory import.
  *
- * The directory case stays strict on purpose: future agents need fixture-layout
- * failures to point at discovery problems immediately instead of silently
- * skipping files and producing misleading replay output.
+ * The directory case stays strict on purpose, but fixture directories may keep raw zip
+ * drops alongside the normalized `.log` file used by replay. Those archive artifacts are
+ * ignored so path-based regression fixtures can preserve their original captures without
+ * becoming loader errors.
  */
 async function loadFixtureInput(
     fixturePath: string,
@@ -194,6 +200,10 @@ async function loadFixtureInput(
 
         if (entry.isFile() && isSupportedDirectoryDataFile(entry.name)) {
             directoryFiles.push(entry);
+            continue;
+        }
+
+        if (entry.isFile() && isIgnoredDirectoryArtifact(entry.name)) {
             continue;
         }
 
@@ -321,8 +331,8 @@ function buildLegacySchemaUnsupportedReport(
 async function main() {
     const { fixturePath, overrideStartTime, overrideProfile } = parseArgs(process.argv);
 
-    console.log = () => {};
-    console.warn = () => {};
+    console.log = () => { };
+    console.warn = () => { };
 
     const [
         { runReplayEmulation },

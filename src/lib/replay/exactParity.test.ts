@@ -92,8 +92,8 @@ describe('exact replay admission gatekeepers', () => {
         expect(firstDriftFrame?.time).toBe(report.summary.firstOriginalDriftTime);
         expect(report.inspection.firstOriginalDrift.time).toBe(report.summary.firstOriginalDriftTime);
         expect(report.inspection.firstOriginalDrift.deltas).toEqual(expect.arrayContaining([
-            expect.objectContaining({ field: 'currentBasal' }),
-            expect.objectContaining({ field: 'duration' }),
+            expect.objectContaining({ field: 'eventualBG' }),
+            expect.objectContaining({ field: 'iob' }),
         ]));
         expect(report.sections.runtimeNotes.map((warning) => warning.code)).toEqual(expect.arrayContaining([
             'runtime_support_note_checkpoint_meals',

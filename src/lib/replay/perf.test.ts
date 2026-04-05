@@ -7,6 +7,7 @@ import { parseLog } from '../readaapslog';
 import { runReplayEmulation } from './branch';
 import { buildReplayValidationReport } from './validation';
 import { assertBoundedReplayStateGrowth, compareReplayPerfToBaseline, summarizeReplayStateGrowth } from './perf';
+import { seedBranchGlucoseStateFromSeed } from './glucoseReplay';
 
 const insulinConfig = {
     dia: 9,
@@ -28,9 +29,15 @@ describe('replay performance and growth guards', () => {
             const growth = assertBoundedReplayStateGrowth(parsed, results);
             const report = buildReplayValidationReport(parsed, results);
 
+            const seededGlucoseSampleCount = parsed.replayRuntime.mode === 'exact_replay_supported'
+                ? seedBranchGlucoseStateFromSeed(parsed.replayRuntime.contract.seed.glucose).samples.length
+                : 0;
+
             expect(growth.frameCount).toBe(parsed.frames.length);
             expect(growth.maxOriginalValidationCount).toBe(parsed.frames.length);
-            expect(growth.maxOriginalGlucoseSampleCount).toBeLessThanOrEqual(parsed.frames.length + 1);
+            expect(growth.maxOriginalGlucoseSampleCount).toBeLessThanOrEqual(
+                seededGlucoseSampleCount + parsed.frames.length,
+            );
             expect(report.summary.parityStatus).not.toBe('runtime_unsupported');
         });
     });

@@ -5,8 +5,7 @@ import partialSeedLog from './fixtures/analysis-log.schema-v3.partial-seed.jsonl
 import seededLog from './fixtures/analysis-log.schema-v3.seeded.jsonl?raw';
 import tempBasalLog from './fixtures/analysis-log.schema-v3.temp-basal.jsonl?raw';
 import v3FoundationLog from './fixtures/analysis-log.schema-v3.foundation.jsonl?raw';
-import newestDirectoryFixturePart0 from '../../test-data/2026-04-03/2026-03-16.00.analysis.log?raw';
-import newestDirectoryFixturePart1 from '../../test-data/2026-04-03/2026-03-16.01.analysis.log?raw';
+import newestDirectoryFixtureLog from '../../test-data/2026-04-03/analysis.log?raw';
 import analysisV3Log from '../../test-data/analysis-v3.log?raw';
 import { createImportedAnalysisSources, parseAnalysisImport } from './analysisImport';
 import { normalizeSavedLogEntry } from './indexdb';
@@ -781,17 +780,15 @@ describe('parseLog v3-only import handling', () => {
         ]);
     });
 
-    it('parses the newest dated directory fixture with the same replay timeline as the flat source log', () => {
+    it('parses the newest directory fixture with the same replay timeline as the flat source log', () => {
         const importedSources = [
-            { name: '2026-03-16.00.analysis.log', order: 0, content: newestDirectoryFixturePart0 },
-            { name: '2026-03-16.01.analysis.log', order: 1, content: newestDirectoryFixturePart1 },
+            { name: 'analysis.log', order: 0, content: newestDirectoryFixtureLog },
         ];
         const directoryParsed = parseAnalysisImport(importedSources);
-        const sourceParsed = parseLog(analysisV3Log);
+        const sourceParsed = parseLog(newestDirectoryFixtureLog);
 
         expect(importedSources.map((source) => source.name)).toEqual([
-            '2026-03-16.00.analysis.log',
-            '2026-03-16.01.analysis.log',
+            'analysis.log',
         ]);
         expect({
             frameTimestamps: directoryParsed.frames.map((frame) => frame.timestamp),
@@ -1893,7 +1890,7 @@ describe('parseLog v3-only import handling', () => {
         expect(parsed.replayRuntime.contract.seed.insulin.history24.filter((item) => 'kind' in item && item.kind === 'extended_bolus')).toHaveLength(2);
     });
 
-        it('converts active extended bolus state to history entry rather than blocking runtime replay', () => {
+    it('converts active extended bolus state to history entry rather than blocking runtime replay', () => {
         const frameInput = parseLog(determineOnlyLog).frames[0].input;
         const parsed = parseLog(stringifyRecords(
             {

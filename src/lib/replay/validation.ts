@@ -147,11 +147,23 @@ export function validateOriginalReplayAgainstLogged(results: readonly EmulationR
         original: results[index]?.og,
         emulated: results[index]?.emulated,
         originalVsLogged: results[index]?.og
-            ? compareLoggedAndReplayed(
-                frame.loggedResult,
-                results[index].og,
-                frame.input.profile.current_basal,
-                results[index].og.currentBasal,
+            ? (
+                // Branch execution already validates the raw determine-basal output before
+                // display-unit conversion. Reusing that snapshot keeps report-level parity
+                // checks unit-stable for mmol fixtures instead of re-comparing converted UI
+                // values against the logged mg/dL payload.
+                results[index].og.validation
+                    ? {
+                        ...results[index].og.validation,
+                        deltas: { ...results[index].og.validation.deltas },
+                        reasons: [...results[index].og.validation.reasons],
+                    }
+                    : compareLoggedAndReplayed(
+                        frame.loggedResult,
+                        results[index].og,
+                        frame.input.profile.current_basal,
+                        results[index].og.currentBasal,
+                    )
             )
             : undefined,
         emulatedVsOriginal: compareBranches(results[index]?.og, results[index]?.emulated),

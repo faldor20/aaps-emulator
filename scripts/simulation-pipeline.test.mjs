@@ -203,8 +203,8 @@ describe('simulation-pipeline fixtures', () => {
 
         expect(manifest.provenance).toEqual({
             kind: 'shared_source',
-            label: 'Shared-source dated directory path proof derived from analysis-v3.log',
-            sharedSourcePath: '../analysis-v3.log',
+            label: 'Directory-path replay proof for the 2026-04-03 analysis log fixture',
+            sharedSourcePath: './analysis.log',
             countsTowardIndependentRealCoverage: false,
         });
     });

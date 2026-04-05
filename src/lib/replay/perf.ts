@@ -1,3 +1,4 @@
+import { seedBranchGlucoseStateFromSeed } from './glucoseReplay';
 import type { EmulationResult, ParsedAnalysisLog } from '../types';
 
 export type ReplayStateGrowthSummary = {
@@ -118,6 +119,9 @@ export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, res
     const maxOriginalHistoryCount = parsedLog.replayRuntime.mode === 'exact_replay_supported'
         ? parsedLog.replayRuntime.contract.seed.insulin.history.length + parsedLog.replayRuntime.contract.loopEvents.length
         : 0;
+    const seededGlucoseSampleCount = parsedLog.replayRuntime.mode === 'exact_replay_supported'
+        ? seedBranchGlucoseStateFromSeed(parsedLog.replayRuntime.contract.seed.glucose).samples.length
+        : 0;
 
     let executedEmulatedFrameCount = 0;
     for (const [index, result] of results.entries()) {
@@ -130,10 +134,10 @@ export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, res
             throw new Error(`Original validation count drifted at frame ${index}: expected ${index + 1}, got ${diagnostics.originalState.validationCount}`);
         }
 
-        // Real logs can apply several glucose events between adjacent determine-basal
-        // frames, so the honest bound is tied to applied glucose events plus the
-        // single seeded anchor rather than frame index alone.
-        const maxOriginalGlucoseSampleCount = diagnostics.originalState.glucoseEventApplicationCount + 1;
+        // Replay now seeds the full imported glucose window so the first replayed frame
+        // can preserve delta/avg trend fields. Growth is still bounded, but the honest
+        // cap starts at the seeded window size rather than a single anchor sample.
+        const maxOriginalGlucoseSampleCount = seededGlucoseSampleCount + diagnostics.originalState.glucoseEventApplicationCount;
         if (diagnostics.originalState.glucoseSampleCount > maxOriginalGlucoseSampleCount) {
             throw new Error(
                 `Original glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.originalState.glucoseSampleCount}, expected <= ${maxOriginalGlucoseSampleCount}`,
@@ -157,11 +161,15 @@ export function assertBoundedReplayStateGrowth(parsedLog: ParsedAnalysisLog, res
             throw new Error(`Emulated validation count grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.validationCount}`);
         }
 
-        const maxEmulatedGlucoseSampleCount = diagnostics.emulatedState.glucoseEventApplicationCount + 1;
-        if (diagnostics.emulatedState.glucoseSampleCount > maxEmulatedGlucoseSampleCount) {
-            throw new Error(
-                `Emulated glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.glucoseSampleCount}, expected <= ${maxEmulatedGlucoseSampleCount}`,
-            );
+        if (diagnostics.emulatedBranchExecuted) {
+            const maxEmulatedGlucoseSampleCount = seededGlucoseSampleCount
+                + diagnostics.emulatedState.glucoseEventApplicationCount
+                + executedEmulatedFrameCount;
+            if (diagnostics.emulatedState.glucoseSampleCount > maxEmulatedGlucoseSampleCount) {
+                throw new Error(
+                    `Emulated glucose samples grew unexpectedly at frame ${index}: got ${diagnostics.emulatedState.glucoseSampleCount}, expected <= ${maxEmulatedGlucoseSampleCount}`,
+                );
+            }
         }
     }
 
