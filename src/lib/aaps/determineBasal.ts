@@ -1,81 +1,87 @@
-import type { AutoISFProfile, GlucoseStatus, CurrentTemp, IobData, AutoSensData, MealData, DetermineBasalResult, DetermineBasalData } from "../types";
-import {  determine_basal as determineBasalJS } from "./determine-basal.mjs";
+import type { AutoISFProfile, GlucoseStatus, CurrentTemp, IobData, AutoSensData, MealData, DetermineBasalResult, DetermineBasalData, PredBGs } from "../types";
+import { computeDetermineBasal as computeKmpDetermineBasal } from "../kmp/calcEngine";
+import { convertBgToDisplayUnits } from '../units';
 
-export function determineBasalWrapper(
-  glucose_status: GlucoseStatus,
-  currenttemp: CurrentTemp,
-  iob_data: IobData,
-  profile: AutoISFProfile,
-  autosens_data: AutoSensData,
-  meal_data: MealData,
-  tempBasalFunctions: any,
-  microBolusAllowed: boolean,
-  reservoir_data: number | undefined,
-  currentTime: number,
-  flatBGsDetected: boolean
-): DetermineBasalResult {
-  return determineBasalJS(
-    glucose_status,
-    currenttemp,
-    iob_data,
-    profile,
-    autosens_data,
-    meal_data,
-    tempBasalFunctions,
-    microBolusAllowed,
-    reservoir_data,
-    currentTime,
-    flatBGsDetected
-  );
+type RawPredBGs = {
+  IOB?: number[] | null;
+  ZT?: number[] | null;
+  UAM?: number[] | null;
+} | null;
+
+export type RawDetermineBasalResult = Omit<DetermineBasalResult, 'bg' | 'eventualBG' | 'targetBG' | 'insulinReq' | 'sensitivityRatio' | 'variable_sens' | 'predBGs' | 'COB' | 'IOB' | 'units' | 'rate' | 'duration'> & {
+  bg?: number | null;
+  eventualBG?: number | null;
+  targetBG?: number | null;
+  insulinReq?: number | null;
+  sensitivityRatio?: number | null;
+  variable_sens?: number | null;
+  predBGs?: RawPredBGs;
+  COB?: number | null;
+  IOB?: number | null;
+  units?: number | null;
+  rate?: number | null;
+  duration?: number | null;
+};
+
+function normalizeOptionalNumber(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
-function round(value:number, digits:number)
-{
-    if (! digits) { digits = 0; }
-    var scale = Math.pow(10, digits);
-    return Math.round(value * scale) / scale;
+
+function normalizePredBGs(predBGs: RawPredBGs | undefined, profile: AutoISFProfile): PredBGs | undefined {
+  if (!predBGs) {
+    return undefined;
+  }
+
+  const IOB = predBGs.IOB?.map((value) => convert_bg(value, profile));
+  const ZT = predBGs.ZT?.map((value) => convert_bg(value, profile));
+  const UAM = predBGs.UAM?.map((value) => convert_bg(value, profile));
+
+  if (!IOB || !ZT) {
+    return undefined;
+  }
+
+  return {
+    IOB,
+    ZT,
+    ...(UAM ? { UAM } : {}),
+  };
 }
+
+export function convertDetermineBasalResultToProfileUnits(result: RawDetermineBasalResult, profile: AutoISFProfile): DetermineBasalResult {
+  const deliverAt = result.deliverAt instanceof Date
+    ? result.deliverAt
+    : new Date(result.deliverAt as unknown as number);
+
+  return {
+    temp: typeof result.temp === 'string' ? result.temp : 'absolute',
+    bg: normalizeOptionalNumber(result.bg) !== undefined ? convert_bg(result.bg as number, profile) : undefined,
+    tick: typeof result.tick === 'string' ? result.tick : '',
+    eventualBG: normalizeOptionalNumber(result.eventualBG) !== undefined ? convert_bg(result.eventualBG as number, profile) : undefined,
+    targetBG: normalizeOptionalNumber(result.targetBG) !== undefined ? convert_bg(result.targetBG as number, profile) : undefined,
+    insulinReq: normalizeOptionalNumber(result.insulinReq),
+    deliverAt: Number.isFinite(deliverAt.getTime()) ? deliverAt : new Date(0),
+    sensitivityRatio: normalizeOptionalNumber(result.sensitivityRatio),
+    variable_sens: normalizeOptionalNumber(result.variable_sens),
+    predBGs: normalizePredBGs(result.predBGs, profile),
+    COB: normalizeOptionalNumber(result.COB),
+    IOB: normalizeOptionalNumber(result.IOB),
+    reason: typeof result.reason === 'string' ? result.reason : '',
+    autoISF_msg: typeof result.autoISF_msg === 'string' ? result.autoISF_msg : '',
+    units: normalizeOptionalNumber(result.units),
+    rate: normalizeOptionalNumber(result.rate),
+    duration: normalizeOptionalNumber(result.duration),
+  };
+}
+
 export function convert_bg(value:number, profile:AutoISFProfile)
 {
-    if (profile.out_units === "mmol/L")
-    {
-        return round(value / 18.018, 2)
-    }
-    else {
-    return Math.round(value);
-    }
+  return convertBgToDisplayUnits(value, profile.out_units) ?? value;
 }
 
-function convertBgWrapper(value:number,profile:AutoISFProfile){
-  return convert_bg(value,profile);
-}
-const tempBasalFunctions = {
-  getMaxSafeBasal: (profile: AutoISFProfile) => 0,
-  setTempBasal: (rate: number, duration: number, profile: AutoISFProfile, result: DetermineBasalResult, currentTemp: CurrentTemp) => 
-    {return {...result, rate,duration}}
-}
 export function determineBasalUseProfileUnits(determineBasalData: DetermineBasalData): DetermineBasalResult {
-  let result = determineBasal(determineBasalData);
-  result.bg = convert_bg(result.bg,determineBasalData.profile);
-  result.eventualBG = convert_bg(result.eventualBG,determineBasalData.profile);
-  result.targetBG = convert_bg(result.targetBG,determineBasalData.profile);
-  if (result.predBGs){
-  result.predBGs.IOB = result.predBGs?.IOB?.map(value => convert_bg(value,determineBasalData.profile));
-  result.predBGs.ZT = result.predBGs?.ZT?.map(value => convert_bg(value,determineBasalData.profile));
-  result.predBGs.UAM = result.predBGs?.UAM?.map(value => convert_bg(value,determineBasalData.profile));
-  }
-  
-  
-  return result;
+  return convertDetermineBasalResultToProfileUnits(determineBasal(determineBasalData) as unknown as RawDetermineBasalResult, determineBasalData.profile);
 }
-const oldErrorLog=console.error;
-const oldLog=console.log;
+
 export function determineBasal(determineBasalData: DetermineBasalData): DetermineBasalResult {
-  //Determinbasal outputs a ton of logging garbage so we will divert all logs here
- 
-  console.error=()=>{}
-  console.log=()=>{}
- const result=determineBasalWrapper(determineBasalData.glucoseStatus, determineBasalData.currentTemp, determineBasalData.iobData, determineBasalData.profile, determineBasalData.autosensData, determineBasalData.mealData, tempBasalFunctions, determineBasalData.microBolusAllowed, determineBasalData.reservoirData, determineBasalData.currentTime, determineBasalData.flatBGsDetected);
- console.error=oldErrorLog;
- console.log=oldLog;
- return result
+  return computeKmpDetermineBasal(determineBasalData) as unknown as DetermineBasalResult;
 }

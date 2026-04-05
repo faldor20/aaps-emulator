@@ -1,131 +1,243 @@
-import type { GlucoseValue, AutoISFProfile, GlucoseStatus, IobData, CurrentTemp, MealData, AutoSensData, DetermineBasalData, BolusData } from "./types";
-export function parseLog(log: string) {
-        return {
-            steps: parseDetermineBasalData(log),
-            bolusData: parseBolusData(log),
-        };
-    }
+import { classifyReplayFidelity } from './replay/fidelity';
+import { buildReplayRuntimeContract } from './replay/runtimeContract';
+import type {
+    AnalysisRecordV3,
+    CanonicalizedSeedSectionsV3,
+    ImportedAnalysisSource,
+    ParsedAnalysisLog,
+    ParsedAnalysisRecord,
+    ReplayFidelityCoverage,
+} from './types';
+import {
+    buildDefaultImportedSources,
+    buildLogicalRanges,
+    buildSupportedRanges,
+    collectCanonicalOverlapDiagnostics,
+    createEmptyAccumulator,
+    dedupeCanonicalIdentityEvents,
+    finalizeCanonicalEvents,
+    getCoverageState,
+    getCurrentTempState,
+    pushDiagnostic,
+    splitAnalysisRecords,
+    type ParseContext,
+    type RecordLocation,
+} from './analysis/shared';
+import { applyV3Record } from './analysis/v3Parser';
+import {
+    buildEarlyContinuityRanges,
+    buildSemanticCheckpointRanges,
+    collectEarlyContinuityDiagnostics,
+    collectSemanticCheckpointValidations,
+} from './replay/continuity';
 
-export function parseBolusData(logContent: string): BolusData[] {
-    const results: BolusData[] = [];
-    const lines = logContent.split('\n');
-    
-    for (const line of lines) {
-        if (line.length<800 && line.length>200&&line.includes('PumpSyncImplementation.syncBolusWithPumpId') && line.includes('Inserted Bolus')) {
-            const bolusMatch = line.match(/Bolus\((.*)\)/);
-            if (bolusMatch) {
-                const bolusData = bolusMatch[1].split(', ').reduce((acc, pair) => {
-                    const [key, value] = pair.split('=');
-                    acc[key] = value;
-                    return acc;
-                }, {} as Record<string, string>);
-				if (bolusData.amount&&bolusData.timestamp) {
-                results.push({
-                    id: parseInt(bolusData.id),
-                    timestamp: parseInt(bolusData.timestamp),
-                    amount: parseFloat(bolusData.amount),
-                    type: bolusData.type,
-                    isBasalInsulin: bolusData.isBasalInsulin === 'true'
-                });
-			}
-            }
+const SUPPORTED_ANALYSIS_SCHEMA_VERSION = 3;
+
+function parseRecord(text: string): ParsedAnalysisRecord {
+    return JSON.parse(text) as ParsedAnalysisRecord;
+}
+
+export function parseImportedLog(importedSources: readonly ImportedAnalysisSource[]): ParsedAnalysisLog {
+    const diagnostics = [] as ParsedAnalysisLog['diagnostics'];
+    const schemaVersionsSeen = new Set<3>();
+    const context: ParseContext = { diagnostics, invalidSeedHistoryDiagnostics: new Set() };
+    const accumulator = createEmptyAccumulator();
+
+    let schemaVersion: 3 = 3;
+    let ingestOrder = 0;
+
+    const orderedSources = [...importedSources].toSorted((left, right) => left.order - right.order);
+
+    for (const parsedLine of splitAnalysisRecords(orderedSources)) {
+        const record = parseRecord(parsedLine.text);
+        schemaVersionsSeen.add(record.schemaVersion);
+
+        if (record.schemaVersion !== SUPPORTED_ANALYSIS_SCHEMA_VERSION) {
+            throw new Error(`Unsupported analysis log schema version: ${record.schemaVersion}. analysis.log v3 is required.`);
         }
+
+        ingestOrder += 1;
+
+        const location: RecordLocation = {
+            line: parsedLine.lineNumber,
+            ingestOrder,
+            sourceName: parsedLine.sourceName,
+            sourceOrder: parsedLine.sourceOrder,
+        };
+
+        applyV3Record(record as AnalysisRecordV3, accumulator, location, context);
     }
-    
-    return results;
+
+    const canonicalSeedSections: CanonicalizedSeedSectionsV3 | undefined = accumulator.bootstrapSeed
+        ? accumulator.seed
+        : undefined;
+
+    const mergedReplayEvents = finalizeCanonicalEvents([
+        ...accumulator.seed.insulin.canonicalHistoryEvents,
+        ...accumulator.seed.insulin.canonicalHistory24Events,
+        ...accumulator.canonicalEvents,
+    ]);
+
+    diagnostics.push(
+        ...collectCanonicalOverlapDiagnostics([
+            ...mergedReplayEvents,
+            ...accumulator.loopEvents,
+            ...accumulator.fixedEvents,
+            ...accumulator.glucoseEvents,
+            ...accumulator.pumpEnactEvents,
+        ]),
+    );
+
+    const dedupedLoopEvents = dedupeCanonicalIdentityEvents(accumulator.loopEvents);
+    const dedupedFixedEvents = dedupeCanonicalIdentityEvents(accumulator.fixedEvents);
+    const dedupedGlucoseEvents = dedupeCanonicalIdentityEvents(accumulator.glucoseEvents);
+    const dedupedPumpEnactEvents = dedupeCanonicalIdentityEvents(accumulator.pumpEnactEvents);
+
+    const duplicateEventCount = mergedReplayEvents.filter((event) => event.dedupeStatus === 'duplicate').length;
+    if (duplicateEventCount > 0) {
+        pushDiagnostic(context, {
+            code: 'duplicate_replay_events_detected',
+            message: `Deduplicated ${duplicateEventCount} replay event(s) across seed/history24/top-level imports.`,
+            severity: 'warning',
+        });
+    }
+
+    const fidelityCoverage: ReplayFidelityCoverage = {
+        schemaVersion,
+        schemaVersionsSeen: Array.from(schemaVersionsSeen).sort((left, right) => left - right),
+        frameCount: accumulator.frames.length,
+        replaySeedRecordCount: accumulator.replaySeedRecordCount,
+        importedSeedHistoryCount: canonicalSeedSections?.insulin.history.length ?? 0,
+        importedSeedHistory24Count: canonicalSeedSections?.insulin.history24.length ?? 0,
+        topLevelEventCount: accumulator.canonicalEvents.filter((event: typeof accumulator.canonicalEvents[number]) => event.bucket === 'top_level').length,
+        canonicalEventCount: mergedReplayEvents.length,
+        keptEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory).length,
+        duplicateEventCount,
+        droppedEventCount: diagnostics.filter((diagnostic) => diagnostic.code.startsWith('invalid_')).length,
+        invalidTimestampCount: diagnostics.filter((diagnostic) => diagnostic.code.startsWith('invalid_')).length,
+        hasReplaySeedCurrentTemp: Boolean(canonicalSeedSections?.insulin.currentTemp),
+        currentTempState: getCurrentTempState(canonicalSeedSections),
+        currentTempHasSafeAnchor: canonicalSeedSections?.insulin.currentTempHasSafeAnchor ?? true,
+        hasReplaySeedBasalProfile: Boolean(canonicalSeedSections?.profile.basalprofile?.length),
+        basalProfileState: getCoverageState(Boolean(canonicalSeedSections?.profile.basalprofile?.length)),
+        seedHistoryState: getCoverageState((canonicalSeedSections?.insulin.history.length ?? 0) > 0),
+        history24State: getCoverageState((canonicalSeedSections?.insulin.history24.length ?? 0) > 0),
+        tempBasalEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory && event.kind === 'temp_basal').length,
+        bolusEventCount: mergedReplayEvents.filter((event: typeof mergedReplayEvents[number]) => event.includedInMergedHistory && event.kind === 'bolus').length,
+    };
+
+    const timelineBoundaryTimestamps = [
+        ...accumulator.frames.map((frame) => frame.timestamp),
+        ...dedupedLoopEvents.map((event) => event.timestamp),
+        ...dedupedFixedEvents.map((event) => event.timestamp),
+        ...dedupedGlucoseEvents.map((event) => event.timestamp),
+        ...dedupedPumpEnactEvents.map((event) => event.timestamp),
+        ...(accumulator.bootstrapSeed ? [accumulator.bootstrapSeed.timestamp] : []),
+        ...accumulator.checkpointSeeds.map((seed) => seed.timestamp),
+    ];
+    const logicalRanges = buildLogicalRanges(orderedSources, timelineBoundaryTimestamps);
+    const continuityDiagnostics = collectEarlyContinuityDiagnostics({
+        schemaVersion,
+        importedSources: orderedSources,
+        logicalRanges,
+        supportedRanges: [],
+        frames: accumulator.frames,
+        steps: accumulator.steps,
+        bolusData: accumulator.bolusData,
+        canonicalEvents: mergedReplayEvents,
+        loopEvents: dedupedLoopEvents,
+        fixedEvents: dedupedFixedEvents,
+        glucoseEvents: dedupedGlucoseEvents,
+        pumpEnactEvents: dedupedPumpEnactEvents,
+        bootstrapSeed: accumulator.bootstrapSeed,
+        checkpointSeeds: accumulator.checkpointSeeds,
+        checkpointValidations: [],
+        diagnostics,
+        fidelitySummary: classifyReplayFidelity({
+            ...fidelityCoverage,
+            diagnostics,
+        }),
+        replayRuntime: {
+            mode: 'validation_only_unsupported',
+            unsupportedReasons: [],
+        },
+    });
+    diagnostics.push(...continuityDiagnostics);
+
+    const parsedLog: ParsedAnalysisLog = {
+        schemaVersion,
+        importedSources: orderedSources,
+        logicalRanges,
+        supportedRanges: [],
+        frames: accumulator.frames,
+        steps: accumulator.steps,
+        bolusData: accumulator.bolusData,
+        canonicalEvents: mergedReplayEvents,
+        loopEvents: dedupedLoopEvents,
+        fixedEvents: dedupedFixedEvents,
+        glucoseEvents: dedupedGlucoseEvents,
+        pumpEnactEvents: dedupedPumpEnactEvents,
+        bootstrapSeed: accumulator.bootstrapSeed,
+        checkpointSeeds: accumulator.checkpointSeeds,
+        checkpointValidations: [],
+        diagnostics,
+        fidelitySummary: classifyReplayFidelity({
+            ...fidelityCoverage,
+            diagnostics,
+        }),
+        replayRuntime: {
+            mode: 'validation_only_unsupported',
+            unsupportedReasons: [],
+        },
+    };
+
+    const initialReplayRuntime = buildReplayRuntimeContract(parsedLog);
+    const earlySupportedRanges = buildEarlyContinuityRanges({
+        ...parsedLog,
+        replayRuntime: initialReplayRuntime,
+        supportedRanges: buildSupportedRanges(logicalRanges, initialReplayRuntime),
+    });
+    const checkpointValidations = collectSemanticCheckpointValidations({
+        ...parsedLog,
+        replayRuntime: initialReplayRuntime,
+        supportedRanges: earlySupportedRanges,
+    });
+    const checkpointDiagnostics = checkpointValidations.flatMap((validation) => validation.conflictDiagnostics);
+    diagnostics.push(...checkpointDiagnostics);
+    const supportedRanges = buildSemanticCheckpointRanges({
+        ...parsedLog,
+        checkpointValidations,
+        diagnostics,
+        replayRuntime: initialReplayRuntime,
+        supportedRanges: earlySupportedRanges,
+    }, checkpointValidations);
+    const replayRuntime = buildReplayRuntimeContract({
+        ...parsedLog,
+        checkpointValidations,
+        diagnostics,
+        supportedRanges,
+    });
+
+    return {
+        ...parsedLog,
+        checkpointValidations,
+        replayRuntime,
+        supportedRanges,
+    };
 }
-export function parseDetermineBasalData(logContent: string): DetermineBasalData[] {
-	const results: DetermineBasalData[] = [];
-	const startSequence = '>>> Invoking determine_basal <<<';
-	const lines = logContent.split('\n');
-	let idx= 0;
-try{
-	while (idx<lines.length) {
-		const line= lines[idx];
-		const hasStart=line.includes(startSequence);
-		if(!hasStart){
-			idx++;
-			continue;
-		}
 
-		const result = {
-			glucoseStatus: {} as GlucoseStatus,
-			iobData: [] as IobData,
-			currentTemp: {} as CurrentTemp,
-			profile: {} as AutoISFProfile,
-			mealData: {} as MealData,
-			autosensData: {} as AutoSensData,
-			reservoirData: undefined as number | undefined,
-			microBolusAllowed: false,
-			smbAlwaysAllowed: false,
-			currentTime: 0,
-			flatBGsDetected: false,
-		};
-		function parser ( prefix:string){
-			return ()=>{
-			while(idx<lines.length){
-				const parts=lines[idx].split(prefix);
-				idx++;
-				if(parts.length>2  ){
-					throw Error(`this line isn't parsing correctly, saw more than two parts when split on ${prefix}\nline:${line}`)
-				}
-				if (parts.length<2){
-					continue;
-				}
-				return parts[1].trim()
-			}
-				throw Error("out of lines");	
-			}
-			}
-			function jsonParser(prefix:string){
-			const parse=parser(prefix) ;
-				return ()=>
-				JSON.parse(parse());
-			}
-			
-
-		const extractGlucoseStatus =jsonParser('Glucose status:');
-		const extractIobData =jsonParser('IOB data:')
-		const extractCurrentTemp =jsonParser('Current temp:')
-		const extractProfile =jsonParser('Profile:')
-		const extractMealData =jsonParser('Meal data:')
-		const extractAutosensData =jsonParser('Autosens data:')
-		const extractReservoirData = () => {
-			const parse=parser('Reservoir data:');
-			const data=parse()
-			return data !== 'undefined' ? Number.parseFloat(data) : undefined;
-		};
-		const extractMicroBolusAllowed =jsonParser('MicroBolusAllowed:');
-		const extractSmbAlwaysAllowed =jsonParser('SMBAlwaysAllowed:');
-		const extractCurrentTime = () => Number.parseInt(parser('CurrentTime:')(), 10);
-		const extractFlatBGsDetected =jsonParser('flatBGsDetected:');
-
-		result.glucoseStatus = extractGlucoseStatus();
-		result.iobData = extractIobData();
-		result.currentTemp = extractCurrentTemp();
-		result.profile = extractProfile();
-		result.mealData = extractMealData();
-		result.autosensData = extractAutosensData();
-		result.reservoirData = extractReservoirData();
-		result.microBolusAllowed = extractMicroBolusAllowed();
-		result.smbAlwaysAllowed = extractSmbAlwaysAllowed();
-		result.currentTime = extractCurrentTime();
-		result.flatBGsDetected = extractFlatBGsDetected();
-
-		results.push(result);
-		
-	}
-
-
-	return results;
-	}
-	catch(e:any){
-		if(e?.message ==="out of lines"){
-			return results;
-		}
-		throw e;
-		
-	}
+export function parseLog(log: string): ParsedAnalysisLog {
+    return parseImportedLog(buildDefaultImportedSources(log));
 }
 
-//TODO: parse temp basals and boluses to get treatments for calculating iob
+/**
+ * Saved parsed logs can outlive runtime-contract changes across app versions.
+ * Rebuild the runtime contract on load so older cached parsed JSON picks up the
+ * current bootstrap-seed normalization rules.
+ */
+export function rehydrateParsedLog(parsedLog: ParsedAnalysisLog): ParsedAnalysisLog {
+    return {
+        ...parsedLog,
+        replayRuntime: buildReplayRuntimeContract(parsedLog),
+    };
+}

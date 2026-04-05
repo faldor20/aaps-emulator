@@ -1,0 +1,27 @@
+{
+  "id": "2026-04-03",
+  "description": "Directory-path replay proof for the current 2026-04-03 analysis log fixture.",
+  "inputPath": ".",
+  "files": [
+    "analysis.log"
+  ],
+  "comparisonSourcePath": "./analysis.log",
+  "provenance": {
+    "kind": "shared_source",
+    "label": "Directory-path replay proof for the 2026-04-03 analysis log fixture",
+    "sharedSourcePath": "./analysis.log",
+    "countsTowardIndependentRealCoverage": false
+  },
+  "overrideStartTime": 1775224990233,
+  "overrideProfile": {
+    "sens": 38
+  },
+  "expected": {
+    "runtimeMode": "exact_replay_supported",
+    "parityStatus": "drift_detected",
+    "emulationStatus": "diverged_from_original",
+    "firstOriginalDriftTime": 1775224990233,
+    "firstEmulatedDivergenceTime": 1775224990233,
+    "emulatedDivergenceFrameCount": 3
+  }
+}

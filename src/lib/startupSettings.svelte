@@ -58,24 +58,18 @@
     });
 </script>
 
-<div class="startup-settings">
-    <h2>Insulin Config</h2>
-    <Folder title="Insulin Config">
-        <Slider label="Dia" min={5} max={14} step={1} bind:value={insulinConfig.dia} />
-        <List bind:value={preset} label="presets" options={["lyumjev","ultra-rapid/fiasp","rapid/novolog/humalog", "custom"]} on:change={handlePresetChange} />
-        <Folder title="Custom" disabled={customFolderDisabled} expanded={!customFolderDisabled}>
-            <Slider label="Peak" min={20} max={80} step={1} bind:value={insulinConfig.peak} />
-            <List label="Curve" options={["rapid-acting","ultra-rapid"]} bind:value={insulinConfig.curve} />
-            <Checkbox label="Use Custom Peak Time" bind:value={insulinConfig.useCustomPeakTime} />
-            <Slider label="Insulin Peak Time" min={20} max={80} step={1} bind:value={insulinConfig.insulinPeakTime} />
+<div class="w-full">
+    <h2 class="text-sm font-semibold text-slate-700 uppercase tracking-wider mb-3">Insulin Configuration</h2>
+    <div class="rounded-lg overflow-hidden border border-slate-200 shadow-sm">
+        <Folder title="Insulin Config">
+            <Slider label="Dia" min={5} max={14} step={1} bind:value={insulinConfig.dia} />
+            <List bind:value={preset} label="presets" options={["lyumjev","ultra-rapid/fiasp","rapid/novolog/humalog", "custom"]} on:change={handlePresetChange} />
+            <Folder title="Custom" disabled={customFolderDisabled} expanded={!customFolderDisabled}>
+                <Slider label="Peak" min={20} max={80} step={1} bind:value={insulinConfig.peak} />
+                <List label="Curve" options={["rapid-acting","ultra-rapid"]} bind:value={insulinConfig.curve} />
+                <Checkbox label="Use Custom Peak Time" bind:value={insulinConfig.useCustomPeakTime} />
+                <Slider label="Insulin Peak Time" min={20} max={80} step={1} bind:value={insulinConfig.insulinPeakTime} />
+            </Folder>
         </Folder>
-    </Folder>
-
+    </div>
 </div>
-
-<style>
-.startup-settings{
-    max-width: 20em;
-}
-
-</style>

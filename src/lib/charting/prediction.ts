@@ -1,185 +1,246 @@
-import type { EChartsType, EChartsOption} from "echarts/types/dist/shared";
-import type { DetermineBasalResultWithTime } from "../types.ts";
-import type { DatasetOption,SeriesOption } from "echarts/types/dist/shared";
+import type { DatasetOption, EChartsOption, EChartsType, SeriesOption } from 'echarts/types/dist/shared';
 
-type PredictionData = {
-    [x: string]: string | number,
-    time: string
+import type { EmulationBranch, EmulationResult, ReplayBranchMode } from '../types.ts';
+
+import { convert_bg } from '../aaps/determineBasal';
+
+type PredictionFamilyKey = 'IOB' | 'ZT' | 'UAM';
+
+type PredictionPoint = {
+    time: string;
+    value: number;
+};
+
+type PredictionFamily = {
+    key: PredictionFamilyKey;
+    label: string;
+    color: string;
+    points: PredictionPoint[];
+};
+
+type PredictionBranchData = {
+    mode: ReplayBranchMode;
+    branch?: EmulationBranch;
+    families: PredictionFamily[];
+    reason: string;
+    autoISFMessage: string;
+    isMgDl: boolean;
+    iob?: number;
+    activity?: number;
+    bg?: number;
+    eventualBG?: number;
+    targetBG?: number;
+    delta?: number;
+    shortDelta?: number;
+    longDelta?: number;
+};
+
+function fallbackBg(result: EmulationBranch | undefined): number | undefined {
+    return result?.bg ?? result?.glucoseStatus?.glucose;
 }
-type PredictionDataObject = {
-    iobData: PredictionData[],
-    ztData: PredictionData[],
-    uamData: PredictionData[],
-    autoISF_msg: string,
-    reason: string,
-    startTime: Date,
-    is_mg_dl: boolean
-}
-export type Predictions=Record<number,PredictionDataObject>
 
-function predictionToData(name: string, values: number[], startTime: Date) {
-    return values.map((value, index) => {
-        const time = new Date(startTime.getTime() + index * 5 * 60000);
-        return { time: time.toISOString(), [name]: value };
-    });
+function convertLoggedValue(value: number | undefined, outUnits: string | undefined) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return undefined;
+    }
+
+    return convert_bg(value, { out_units: outUnits } as never);
 }
 
-function getPredictionData(results: readonly DetermineBasalResultWithTime[], startTime: Date): PredictionDataObject {
-    startTime=new Date(startTime);
-    const latestResults = results.find(r => r.currentTime.getTime() === startTime.getTime());
-    const predBGs = latestResults?.predBGs;
-    const minLength = Math.max(20, Math.min(predBGs?.IOB?.length ?? 0, predBGs?.ZT?.length ?? 0, predBGs?.UAM?.length ?? 0));
-    const trimmedPredBGs = {
-        IOB: predBGs?.IOB?.slice(0, minLength) ?? [],
-        ZT: predBGs?.ZT?.slice(0, minLength) ?? [],
-        UAM: predBGs?.UAM?.slice(0, minLength) ?? []
-    };
+export type PredictionComparison = {
+    timestamp: number;
+    startTime: Date;
+    original: PredictionBranchData;
+    emulated: PredictionBranchData;
+};
 
-    const iobData = predictionToData('bg_prediction_iob', trimmedPredBGs.IOB, startTime);
-    const ztData = predictionToData('bg_prediction_zt', trimmedPredBGs.ZT, startTime);
-    const uamData = predictionToData('bg_prediction_uam', trimmedPredBGs.UAM, startTime);
-    const formattedReason = latestResults?.reason?.split(',')
-        .reduce((acc:string[], item:string, index:number) => {
-            acc.push(item.trim());
-            if ((index + 1) % 5 === 0) acc.push('\n');
+export type PredictionSelectionState = {
+    activeTimestamp: number | null;
+};
+
+const PREDICTION_FAMILIES: Array<{ key: PredictionFamilyKey; label: string; color: string }> = [
+    { key: 'IOB', label: 'IOB', color: '#38bdf8' },
+    { key: 'ZT', label: 'ZT', color: '#2563eb' },
+    { key: 'UAM', label: 'UAM', color: '#f59e0b' },
+];
+
+const OVERLAY_DATASET_PREFIX = 'prediction-overlay-dataset';
+const OVERLAY_SERIES_PREFIX = 'prediction-overlay-series';
+
+function seriesId(timestamp: number, mode: ReplayBranchMode, familyKey: PredictionFamilyKey) {
+    return `${OVERLAY_SERIES_PREFIX}-${timestamp}-${mode}-${familyKey.toLowerCase()}`;
+}
+
+function datasetId(timestamp: number, mode: ReplayBranchMode, familyKey: PredictionFamilyKey) {
+    return `${OVERLAY_DATASET_PREFIX}-${timestamp}-${mode}-${familyKey.toLowerCase()}`;
+}
+
+function isOverlayDatasetId(id: unknown): id is string {
+    return typeof id === 'string' && id.startsWith(OVERLAY_DATASET_PREFIX);
+}
+
+function isOverlaySeriesId(id: unknown): id is string {
+    return typeof id === 'string' && id.startsWith(OVERLAY_SERIES_PREFIX);
+}
+
+function formatReason(reason: string | undefined) {
+    return (reason ?? '')
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .reduce((acc: string[], item: string, index: number) => {
+            acc.push(item);
+            if ((index + 1) % 5 === 0) {
+                acc.push('\n');
+            }
             return acc;
         }, [])
-        .join(', ');
-    return { iobData, ztData, uamData, reason: formattedReason??'', autoISF_msg: latestResults?.autoISF_msg ?? '', startTime,is_mg_dl:latestResults?.is_mg_dl ?? false };
+        .join(', ')
+        .trim();
 }
 
-function createPredictionData({ iobData, ztData, uamData, autoISF_msg, startTime,is_mg_dl,reason }: PredictionDataObject): EChartsOption {
-    const dateUnix = startTime.getTime();
+function predictionToPoints(values: number[] | undefined, startTime: Date) {
+    return (values ?? []).map((value, index) => ({
+        time: new Date(startTime.getTime() + index * 5 * 60000).toISOString(),
+        value,
+    }));
+}
+
+function getBranchData(mode: ReplayBranchMode, row: EmulationResult, startTime: Date): PredictionBranchData {
+    const branch = mode === 'original' ? row.og : row.emulated;
+    const logged = mode === 'original' ? row.logged : undefined;
+    const isMgDl = logged?.outUnits ? logged.outUnits === 'mg/dL' : (branch?.is_mg_dl ?? false);
+    const profile = { out_units: isMgDl ? 'mg/dL' : 'mmol/L' };
+    const loggedGlucoseStatus = logged?.glucoseStatus;
+    const loggedResult = logged?.result;
+
     return {
-        dataset: [
-            {
-                dimensions: ['time', 'bg_prediction_iob'],
-                id: dateUnix + "-pred-iob",
-                source: iobData
-            },
-            {
-                dimensions: ['time', 'bg_prediction_zt'],
-                id: dateUnix + "-pred-zt",
-                source: ztData
-            },
-            {
-                dimensions: ['time', 'bg_prediction_uam'],
-                id: dateUnix + "-pred-uam",
-                source: uamData
-            }
-        ],
+        mode,
+        branch,
+        families: PREDICTION_FAMILIES.map(({ key, label, color }) => ({
+            key,
+            label,
+            color,
+            points: predictionToPoints(branch?.predBGs?.[key], startTime),
+        })),
+        reason: formatReason(loggedResult?.reason ?? branch?.reason),
+        autoISFMessage: branch?.autoISF_msg?.trim() ?? '',
+        isMgDl,
+        iob: branch?.insulin.iob,
+        activity: branch?.insulin.activity,
+        bg: convertLoggedValue(loggedResult?.bg, logged?.outUnits)
+            ?? convertLoggedValue(loggedGlucoseStatus?.glucose, logged?.outUnits)
+            ?? fallbackBg(branch),
+        eventualBG: convertLoggedValue(loggedResult?.eventualBG, logged?.outUnits) ?? branch?.eventualBG,
+        targetBG: convertLoggedValue(loggedResult?.targetBG, logged?.outUnits) ?? branch?.targetBG,
+        delta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.delta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.delta, profile as any) : undefined),
+        shortDelta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.short_avgdelta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.short_avgdelta, profile as any) : undefined),
+        longDelta: loggedGlucoseStatus ? convert_bg(loggedGlucoseStatus.long_avgdelta, profile as any) : (branch?.glucoseStatus ? convert_bg(branch.glucoseStatus.long_avgdelta, profile as any) : undefined),
+    };
+}
 
-        series: [
-            {
-                name: 'IOB Prediction',
-                id: dateUnix + "-pred-iob",
-                datasetId: dateUnix + "-pred-iob",
-
-                type: 'line',
-                markPoint: {
-                    data: [{
-                        name: 'coordinate',
-                        coord: [startTime.toISOString(), (is_mg_dl ? (startTime.getUTCMinutes() % 15 === 0 ? 200 : 150) : (startTime.getUTCMinutes() % 15 === 0 ? 16 : 12))]
-                    },],
-                    label: {
-                        formatter: function (params) {
-                            return autoISF_msg.trim() + "\n"+"-------------------------------"+ "\n" + reason.trim();
-                        },
-                        backgroundColor: 'rgb(242,242,242)',
-                        borderColor: '#aaa',
-                        borderWidth: 1,
-                        borderRadius: 4,
-                        padding: [4, 10],
-                        lineHeight: 26,
-
-                        position: 'top',
-                        distance: 20,
-                    },
-
-                },
-
-                color: 'lightblue',
-                smooth: false,
-                encode: {
-                    x: 'time',
-                    y: 'bg_prediction_iob',
-                },
-            },
-
-            {
-                name: 'ZT Prediction',
-
-                type: 'line',
-                smooth: false,
-                id: dateUnix + "-pred-zt",
-                datasetId: dateUnix + "-pred-zt",
-                color: 'blue',
-                encode: {
-                    x: 'time',
-                    y: 'bg_prediction_zt',
-                },
-            },
-            {
-                name: 'UAM Prediction',
-
-                type: 'line',
-                smooth: false,
-                color: 'orange',
-                id: dateUnix + "-pred-uam",
-                datasetId: dateUnix + "-pred-uam",
-                encode: {
-                    x: 'time',
-                    y: 'bg_prediction_uam',
-                },
-            }
-        ]
+export function getPredictionComparison(results: readonly EmulationResult[], startTime: Date): PredictionComparison | undefined {
+    const timestamp = startTime.getTime();
+    const row = results.find((result) => result.og.currentTime.getTime() === timestamp);
+    if (!row) {
+        return undefined;
     }
 
+    // We need to find the frame in the original steps/frames to get the GlucoseStatus
+    // But since we don't have direct access to 'steps' here, we might have to rely on what's in the result.
+    // The result 'og' and 'emulated' are EmulationBranch which includes 'DetermineBasalResultWithTime'.
+    // That result doesn't have the input GlucoseStatus deltas.
+
+    return {
+        timestamp,
+        startTime: new Date(timestamp),
+        original: getBranchData('original', row, startTime),
+        emulated: getBranchData('emulated', row, startTime),
+    };
 }
 
-/**
- * Removes a prediction from the chart
- * @param chart 
- * @param predictionStartTime 
- */
-export function removePrediction(predictions:Predictions, chart: EChartsType, predictionStartTime: number) {
-    const options = chart.getOption() as EChartsOption;
-    if (Array.isArray(options.dataset) && Array.isArray(options.series)) {
+function createOverlayDatasets(comparison: PredictionComparison): DatasetOption[] {
+    return [comparison.original, comparison.emulated].flatMap((branchData) => {
+        if (!branchData.branch) {
+            return [];
+        }
 
-        options.dataset = options.dataset?.filter((d: DatasetOption|null) => !(d?.id as string ?? "").startsWith(predictionStartTime.toString())) ?? [];
-        //@ts-ignore
-        options.series = options.series?.filter((s: SeriesOption|null) => !(s?.datasetId as string ?? "").startsWith(predictionStartTime.toString())) ?? [];
-        chart.setOption({ dataset: options.dataset, series: options.series }, {
-            replaceMerge: ['series', 'dataset'],
-        });
-        delete predictions[predictionStartTime];
-    }
-}
-
-/**
- * Sets a prediction on the chart overwriting any existing predictions
- * @param chart 
- * @param results 
- * @param startTime 
- */
-export function setPrediction(predictions:Predictions,chart:EChartsType,results:readonly DetermineBasalResultWithTime[],startTime:Date){
-    const prediction=getPredictionData(results,startTime);
-    const predictionOptions=createPredictionData(prediction);
-    chart.setOption(predictionOptions);
-    predictions[startTime.getTime()]=prediction;
-    console.log("set prediction:",prediction);
-}
-
-/**
- * Updates all predictions on the chart with new results
- * @param predictions 
- * @param chart 
- * @param results 
- * @param startTime 
- */
-export function updatePredictions(predictions:Predictions,chart:EChartsType,results:readonly DetermineBasalResultWithTime[]){
-    Object.values(predictions).forEach(p=>{
-    setPrediction(predictions,chart,results,p.startTime);
-
+        return branchData.families
+            .filter((family) => family.points.length > 0)
+            .map((family) => ({
+                id: datasetId(comparison.timestamp, branchData.mode, family.key),
+                dimensions: ['time', 'value'],
+                source: family.points,
+            }));
     });
+}
+
+function createOverlaySeries(comparison: PredictionComparison): SeriesOption[] {
+    return [comparison.original, comparison.emulated].flatMap((branchData) => {
+        if (!branchData.branch) {
+            return [];
+        }
+
+        return branchData.families
+            .filter((family) => family.points.length > 0)
+            .map((family, index) => ({
+                id: seriesId(comparison.timestamp, branchData.mode, family.key),
+                name: `${family.label} Prediction (${branchData.mode === 'original' ? 'Replay' : 'Emulation'})`,
+                datasetId: datasetId(comparison.timestamp, branchData.mode, family.key),
+                type: 'line',
+                color: family.color,
+                smooth: false,
+                symbol: 'none',
+                lineStyle: {
+                    type: branchData.mode === 'original' ? 'solid' : 'dashed',
+                    width: 2,
+                },
+                encode: {
+                    x: 'time',
+                    y: 'value',
+                }
+            }));
+    });
+}
+
+export function buildPredictionOverlayOptions(comparison: PredictionComparison | undefined): Pick<EChartsOption, 'dataset' | 'series'> {
+    if (!comparison) {
+        return { dataset: [], series: [] };
+    }
+
+    return {
+        dataset: createOverlayDatasets(comparison),
+        series: createOverlaySeries(comparison),
+    };
+}
+
+function toArray<T>(value: T | T[] | undefined): T[] {
+    if (!value) {
+        return [];
+    }
+
+    return Array.isArray(value) ? value : [value];
+}
+
+function stripOverlayOptions(chart: EChartsType) {
+    const currentOption = chart.getOption() as EChartsOption & { dataset?: DatasetOption[]; series?: SeriesOption[] };
+    const datasets = toArray(currentOption.dataset).filter((dataset) => !isOverlayDatasetId(dataset?.id));
+    const series = toArray(currentOption.series).filter((item) => !isOverlaySeriesId(item?.id));
+    return { datasets, series };
+}
+
+export function reconcilePredictionOverlays(chart: EChartsType, comparison: PredictionComparison | undefined) {
+    const base = stripOverlayOptions(chart);
+    const overlay = buildPredictionOverlayOptions(comparison);
+    chart.setOption({
+        dataset: [...base.datasets, ...toArray(overlay.dataset)],
+        series: [...base.series, ...toArray(overlay.series)],
+    }, {
+        replaceMerge: ['dataset', 'series'],
+    });
+}
+
+export function togglePredictionSelection(selection: PredictionSelectionState, timestamp: number) {
+    selection.activeTimestamp = selection.activeTimestamp === timestamp ? null : timestamp;
+    return selection.activeTimestamp;
 }

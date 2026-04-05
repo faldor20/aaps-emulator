@@ -1,0 +1,5 @@
+# Keep Bun test discovery anchored to this worktree.
+# Without an explicit root, Bun can resolve tests against the outer checkout
+# when the GSD worktree is mounted via a symlinked path.
+[test]
+root = "."

@@ -1,7 +1,44 @@
 'use strict';
 
-function iobTotal(opts, time) {
+/**
+ * Keep the legacy JS implementation narrowly typed so strict `checkJs` can catch
+ * real regressions without forcing a wholesale rewrite of the imported AAPS math.
+ *
+ * @typedef {'bilinear' | 'rapid-acting' | 'ultra-rapid'} CurveName
+ * @typedef {{ date: number; insulin?: number }} Treatment
+ * @typedef {{ iobContrib?: number; activityContrib?: number }} IobContribution
+ * @typedef {{ dia: number; curve?: string }} IobProfile
+ * @typedef {{ requireLongDia: boolean; peak: number; tdMin?: number }} CurveDefaults
+ * @typedef {{
+ *   calculate: (treatment: Treatment, time: Date, curve: CurveName, dia: number, peak: number, profile: IobProfile) => IobContribution | undefined;
+ *   treatments?: Treatment[];
+ *   profile: IobProfile;
+ * }} IobTotalOptions
+ */
 
+/** @type {Record<CurveName, CurveDefaults>} */
+const curveDefaults = {
+    bilinear: {
+        requireLongDia: false,
+        peak: 75,
+    },
+    'rapid-acting': {
+        requireLongDia: true,
+        peak: 75,
+        tdMin: 300,
+    },
+    'ultra-rapid': {
+        requireLongDia: true,
+        peak: 55,
+        tdMin: 300,
+    },
+};
+
+/**
+ * @param {IobTotalOptions} opts
+ * @param {Date} time
+ */
+function iobTotal(opts, time) {
     var now = time.getTime();
     var iobCalc = opts.calculate;
     var treatments = opts.treatments;
@@ -16,9 +53,6 @@ function iobTotal(opts, time) {
     //var bolussnooze = 0;
     var activity = 0;
     if (!treatments) return {};
-    //if (typeof time === 'undefined') {
-        //var time = new Date();
-    //}
 
     // force minimum DIA of 3h
     if (dia < 3) {
@@ -26,31 +60,18 @@ function iobTotal(opts, time) {
         dia = 3;
     }
 
-    var curveDefaults = {
-        'bilinear': {
-            requireLongDia: false,
-            peak: 75 // not really used, but prevents having to check later
-        },
-        'rapid-acting': {
-            requireLongDia: true,
-            peak: 75,
-            tdMin: 300
-        },
-        'ultra-rapid': {
-            requireLongDia: true,
-            peak: 55,
-            tdMin: 300
-        },
-    };
-
+    /** @type {CurveName} */
     var curve = 'bilinear';
+    var normalizedCurve = profile_data.curve?.toLowerCase();
 
-    if (profile_data.curve !== undefined) {
-        curve = profile_data.curve.toLowerCase();
-    }
-
-    if (!(curve in curveDefaults)) {
-        console.error('Unsupported curve function: "' + curve + '". Supported curves: "bilinear", "rapid-acting" (Novolog, Novorapid, Humalog, Apidra) and "ultra-rapid" (Fiasp). Defaulting to "rapid-acting".');
+    if (normalizedCurve === 'bilinear' || normalizedCurve === 'rapid-acting' || normalizedCurve === 'ultra-rapid') {
+        curve = normalizedCurve;
+    } else if (normalizedCurve) {
+        console.error(
+            'Unsupported curve function: "' +
+            normalizedCurve +
+            '". Supported curves: "bilinear", "rapid-acting" (Novolog, Novorapid, Humalog, Apidra) and "ultra-rapid" (Fiasp). Defaulting to "rapid-acting".',
+        );
         curve = 'rapid-acting';
     }
 
@@ -65,13 +86,17 @@ function iobTotal(opts, time) {
     peak = defaults.peak;
 
     treatments.forEach(function(treatment) {
-        if( treatment.date <= now ) {
-            var dia_ago = now - dia*60*60*1000;
-            if( treatment.date > dia_ago ) {
+        if (treatment.date <= now) {
+            var dia_ago = now - dia * 60 * 60 * 1000;
+            if (treatment.date > dia_ago) {
                 // tIOB = total IOB
                 var tIOB = iobCalc(treatment, time, curve, dia, peak, profile_data);
-                if (tIOB && tIOB.iobContrib) { iob += tIOB.iobContrib; }
-                if (tIOB && tIOB.activityContrib) { activity += tIOB.activityContrib; }
+                if (tIOB && tIOB.iobContrib) {
+                    iob += tIOB.iobContrib;
+                }
+                if (tIOB && tIOB.activityContrib) {
+                    activity += tIOB.activityContrib;
+                }
                 // basals look like either of these:
                 // {"insulin":-0.05,"date":1507265512363.6365,"created_at":"2017-10-06T04:51:52.363Z"}
                 // {"insulin":0.05,"date":1507266530000,"created_at":"2017-10-06T05:08:50.000Z"}
@@ -98,8 +123,8 @@ function iobTotal(opts, time) {
         bolusiob: Math.round(bolusiob * 1000) / 1000,
         netbasalinsulin: Math.round(netbasalinsulin * 1000) / 1000,
         bolusinsulin: Math.round(bolusinsulin * 1000) / 1000,
-        time: time
+        time: time,
     };
 }
 
-export {iobTotal};
+export { iobTotal };
